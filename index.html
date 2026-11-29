@@ -357,6 +357,9 @@
   .sup-mini { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 36px; border-radius: 10px; background: #25D366; color: #fff; font-weight: 700; font-size: 12.5px; text-decoration: none; white-space: nowrap; }
   .sup-mini .ico { width: 18px; height: 18px; }
   .sup-mini span { display: none; }
+  .lang-pair { display:flex; gap:8px; justify-content:flex-end; margin-bottom:12px; direction:ltr; }
+  .lang-pair button { min-width:42px; min-height:42px; border-radius:12px; border:2px solid #F97316; background:var(--surface,#fff); color:#F97316; font-weight:800; font-size:18px; cursor:pointer; font-family:inherit; }
+  .lang-pair button.on { background:#F97316; color:#fff; }
   .lang-mini { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; border-radius:10px; border:0; background:#F97316; color:#fff; order:-1; flex:none; font-weight:800; font-size:16px; cursor:pointer; }
   @media (min-width: 480px) { .sup-mini span { display: inline; } }
   .btn.support-btn { background: #25D366; color: #fff; box-shadow: none; }
@@ -608,7 +611,7 @@ async function loadQueries(queries, render) {
   }
   render(await fast(() => Promise.all(queries.map(q => getDocs(q)))), false);
 }
-async function errText(e) {
+function errText(e) {
   const code = e?.code || "";
   const map = {
     "auth/invalid-credential": "بيانات الدخول غير صحيحة.",
@@ -814,11 +817,14 @@ function compressImage(file, { max = 640, q = 0.8, alpha = false } = {}) {
     img.src = url;
   });
 }
+// Firebase Storage is OFF (free plan): images are saved inline in Firestore. Set USE_STORAGE = true after upgrading.
+const USE_STORAGE = false;
 // Tries Firebase Storage first; if Storage is not enabled / not allowed, falls back to a small inline image.
 async function uploadImage(file, path, opts = {}) {
   const { max = 640, q = 0.8, inlineMax = 320, inlineQ = 0.7, alpha = false } = opts;
   const blob = await compressImage(file, { max, q, alpha });
   try {
+    if (!USE_STORAGE) throw new Error("storage-disabled");
     const url = await withTimeout((async () => {
       const st = await import("https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js");
       const r = st.ref(st.getStorage(app), path);
@@ -1369,6 +1375,10 @@ function viewLogin(message = "", okMessage = "") {
   const haveGym = GYM_CODE_RE.test(memberGymCode);
   root.innerHTML = `
   <div class="wrap login">
+    <div class="lang-pair" role="group" aria-label="Language">
+      <button type="button" data-lang-set="ar" class="${LANG !== "en" ? "on" : ""}" aria-label="العربية">ع</button>
+      <button type="button" data-lang-set="en" class="${LANG === "en" ? "on" : ""}" aria-label="English">E</button>
+    </div>
     <div class="mark">
       <div class="logo-badge">${logoSvg}</div>
       <b>Gym<span>Prime</span></b>
@@ -1568,6 +1578,10 @@ async function renderMemberPortal(ctx) {
     </div></header>
 
     <main class="wrap">
+      <div class="panel" style="background:var(--brand-soft);border-color:var(--brand-border);margin-bottom:12px">
+        <div style="font-size:19px;font-weight:800;color:var(--brand-ink)">${greet()} ${esc(member.name)} 👋</div>
+        <div class="meta" style="margin-top:4px">أهلًا بك في ${esc(pub.name || "الجيم")}، نتمنى لك تمرينًا رائعًا.</div>
+      </div>
       <div class="seg">
         <button type="button" class="${tab === "card" ? "active" : ""}" data-mpt="card">${ico("user", "sm")} العضوية</button>
         <button type="button" class="${tab === "store" ? "active" : ""}" data-mpt="store">${ico("store", "sm")} الستور</button>
@@ -1633,6 +1647,7 @@ async function renderMemberPortal(ctx) {
           ${pm("vodafone", "فودافون كاش", vodafone, "soft", `${ico("phone")} تواصل للدفع`, v => `https://wa.me/${waPhone(v)}`, "لم يضف الجيم رقم فودافون كاش بعد.")}
           ${pm("orange", "أورانج كاش", orange, "ghost", `${ico("phone")} تواصل للدفع`, v => `https://wa.me/${waPhone(v)}`, "لم يضف الجيم رقم أورانج كاش بعد.")}
           ${pm("bank", "تحويل بنكي", bank, "", "", null, "لم يضف الجيم تفاصيل التحويل البنكي بعد.")}
+          ${["instapay", "vodafone", "orange", "bank"].every(k => !sh(k)) ? `<p class="hint">للدفع تواصل مع إدارة الجيم مباشرة.</p>` : ""}
         </div>
         <h2>${ico("image")} رفع إيصال الدفع</h2>
         <div class="panel">
@@ -1876,7 +1891,7 @@ function wireNotify(main, soon) {
     : "لا توجد اشتراكات قريبة الانتهاء.");
   const save = async () => {
     const notifyPhone = $("#nPhone", box).value.trim(), notifyEmail = $("#nMail", box).value.trim();
-    try { await setDoc(ref("meta", "public"), { notifyPhone, notifyEmail }, { merge: true }); G.gym.notifyPhone = notifyPhone; G.gym.notifyEmail = notifyEmail; return true; }
+    try { await setDoc(ref("meta", "private"), { notifyPhone, notifyEmail }, { merge: true }); await setDoc(ref("meta", "public"), { notifyPhone: deleteField(), notifyEmail: deleteField() }, { merge: true }); G.gym.notifyPhone = notifyPhone; G.gym.notifyEmail = notifyEmail; return true; }
     catch (er) { toast(errText(er)); return false; }
   };
   const fire = () => {
@@ -3159,6 +3174,7 @@ function screenStore(main) {
       ${imgTag(p.imgUrl, "prod-thumb", p.name) || `<div class="prod-thumb ph">${ico("package")}</div>`}
       <div class="pname">${esc(p.name)}</div>
       <div class="pprice">${money(p.price)}</div>
+      <div class="pstock">${Number(p.cost) > 0 ? `شراء ${money(p.cost)} · ربح القطعة <b>${money((Number(p.price) || 0) - Number(p.cost))}</b>` : "بدون سعر شراء"}</div>
       <div class="pstock">${esc(CAT_LABEL[p.category] || "")} · المتاح ${esc(p.stock ?? 0)}</div>
       <div style="display:flex;gap:8px;margin-top:10px">
         <button class="btn ghost sm" data-editpr="${esc(p.id)}">${ico("edit", "sm")} تعديل</button>
@@ -3289,6 +3305,92 @@ function screenBroadcast(main) {
   if (nb) nb.addEventListener("click", () => { S.broadcastIdx = (S.broadcastIdx + 1) % targets.length; screenBroadcast(main); });
 }
 
+/* ---------- Monthly / yearly reports ---------- */
+function reportSectionHtml() {
+  return `<h2>${ico("chart")} التقارير الشهرية والسنوية</h2>
+  <form class="panel" id="repForm" style="margin-bottom:14px" novalidate>
+    <div class="two">
+      <div class="field"><label for="repType">نوع التقرير</label><select id="repType"><option value="month">شهري</option><option value="year">سنوي</option></select></div>
+      <div class="field" id="repMonthF"><label for="repMonth">الشهر</label><input id="repMonth" type="month" dir="ltr" value="${monthStart().slice(0, 7)}"></div>
+      <div class="field" id="repYearF" style="display:none"><label for="repYear">السنة</label><input id="repYear" type="number" min="2020" max="2100" dir="ltr" value="${new Date().getFullYear()}"></div>
+    </div>
+    <button class="btn" type="submit">${ico("chart", "sm")} عرض التقرير</button>
+  </form>
+  <div id="repOut" style="margin-bottom:14px"></div>`;
+}
+function wireReports(main) {
+  const form = $("#repForm", main), out = $("#repOut", main);
+  if (!form) return;
+  const typeSel = $("#repType", main);
+  typeSel.addEventListener("change", () => {
+    $("#repMonthF", main).style.display = typeSel.value === "month" ? "" : "none";
+    $("#repYearF", main).style.display = typeSel.value === "year" ? "" : "none";
+  });
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const type = typeSel.value, key = type === "year" ? String($("#repYear", main).value || "").trim() : $("#repMonth", main).value;
+    if (!(type === "year" ? /^\d{4}$/.test(key) : /^\d{4}-\d{2}$/.test(key))) return toast("اختر الفترة أولًا.");
+    out.innerHTML = `<p class="muted">جاري التحميل…</p>`;
+    const a = type === "year" ? `${key}-01-01` : `${key}-01`, b = type === "year" ? `${key}-12-31` : `${key}-31`;
+    const rng = (n, f = "date") => query(col(n), where(f, ">=", a), where(f, "<=", b));
+    const cnt = async (n, f) => { try { return (await getCountFromServer(rng(n, f))).data().count; } catch { return null; } };
+    try {
+      const [ps, es, ss, nAtt, nSub] = await Promise.all([
+        getDocs(rng("payments")), getDocs(rng("expenses")), getDocs(rng("store_sales")).catch(() => null),
+        cnt("attendance", "date"), cnt("subscriptions", "start")
+      ]);
+      const pays = ps.docs.map(d => d.data()), exps = es.docs.map(d => d.data());
+      const rev = sum(pays), storeRev = sum(pays.filter(p => p.type === "store")), subRev = rev - storeRev;
+      const ex = sum(exps), sal = sum(exps.filter(x => x.type === "salary")), otherEx = ex - sal;
+      const agg = { gym: { rev: 0, cost: 0, miss: 0 }, cafe: { rev: 0, cost: 0, miss: 0 } };
+      if (ss) ss.docs.forEach(d => (d.data().items || []).forEach(it => {
+        const g = agg[it.category === "cafe" ? "cafe" : "gym"], q = Number(it.qty) || 0, r = (Number(it.price) || 0) * q;
+        g.rev += r; if (it.hasCost) g.cost += (Number(it.cost) || 0) * q; else g.miss += r;
+      }));
+      const prof = g => g.rev - g.miss - g.cost, gymP = prof(agg.gym), cafeP = prof(agg.cafe);
+      const net = rev - ex;
+      const top = Object.values(exps.reduce((acc, x) => { const k = (x.title || "").trim() || "—"; (acc[k] = acc[k] || { t: k, a: 0 }).a += Number(x.amount) || 0; return acc; }, {})).sort((x, y) => y.a - x.a).slice(0, 5);
+      const months = [];
+      if (type === "year") for (let m = 1; m <= 12; m++) {
+        const mk = `${key}-${pad(m)}`, r = sum(pays.filter(p => String(p.date).startsWith(mk))), e = sum(exps.filter(x => String(x.date).startsWith(mk)));
+        months.push({ mk, r, e, n: r - e });
+      }
+      const title = type === "year" ? `التقرير السنوي ${key}` : `التقرير الشهري ${key}`;
+      const rows = [
+        ["إيراد الاشتراكات", money(subRev)], ["إيراد الستور والكافتيريا", money(storeRev)], ["إجمالي الإيرادات", money(rev)],
+        ["الرواتب المصروفة", money(sal)], ["مصروفات أخرى", money(otherEx)], ["إجمالي المصروفات", money(ex)],
+        ["ربح منتجات الجيم", money(gymP)], ["ربح الكافتيريا", money(cafeP)],
+        ["الصافي (الإيرادات − المصروفات)", money(net)],
+        ["اشتراكات جديدة / مجددة", nSub === null ? "—" : String(nSub)], ["عدد مرات الحضور", nAtt === null ? "—" : String(nAtt)]
+      ];
+      out.innerHTML = `
+        <div class="panel">
+          <div style="font-weight:800;font-size:16px;margin-bottom:8px">${esc(title)}</div>
+          ${rows.map(([k, v], i) => `<div class="stat${i === 2 || i === 5 || i === 8 ? " big" : ""}"><span>${k}</span><b>${v}</b></div>`).join("")}
+          ${top.length ? `<div style="font-weight:700;margin:12px 0 6px">أعلى بنود المصروفات</div>${top.map(x => `<div class="stat"><span>${esc(x.t)}</span><b>${money(x.a)}</b></div>`).join("")}` : ""}
+          ${months.length ? `<div style="font-weight:700;margin:12px 0 6px">التفصيل الشهري</div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+            <tr><th style="text-align:start;padding:6px">الشهر</th><th style="padding:6px">الإيرادات</th><th style="padding:6px">المصروفات</th><th style="padding:6px">الصافي</th></tr>
+            ${months.map(m => `<tr style="border-top:1px solid var(--line)"><td style="padding:6px">${m.mk}</td><td style="padding:6px;text-align:center">${money(m.r)}</td><td style="padding:6px;text-align:center">${money(m.e)}</td><td style="padding:6px;text-align:center"><b>${money(m.n)}</b></td></tr>`).join("")}</table></div>` : ""}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+            <button class="btn soft" type="button" id="repPdf">${ico("download", "sm")} تقرير PDF</button>
+            <button class="btn soft" type="button" id="repCsv">${ico("download", "sm")} تقرير Excel</button>
+          </div>
+          <div class="hint" style="margin-top:8px">الصافي = الإيرادات المسجلة − المصروفات المسجلة (الرواتب تُحسب عند صرفها).</div>
+        </div>`;
+      $("#repPdf", out).addEventListener("click", ev => withBusy(ev.currentTarget, async () => {
+        const all = months.length ? rows.concat(months.map(m => [m.mk, `${money(m.r)} / ${money(m.e)} / ${money(m.n)}`])) : rows;
+        const blob = await buildDocPdf({ title, sub: G.gym.name || "", rows: all, total: ["الصافي", money(net)] });
+        await sharePdf(blob, `report_${key}.pdf`, { text: `${title} - ${G.gym.name || ""}`, subject: title });
+      }));
+      $("#repCsv", out).addEventListener("click", () => {
+        const csv = [["البند", "القيمة"], ...rows];
+        if (months.length) csv.push([], ["الشهر", "الإيرادات", "المصروفات", "الصافي"], ...months.map(m => [m.mk, m.r, m.e, m.n]));
+        dlCsv(csv, `report_${key}.csv`);
+      });
+    } catch (e) { out.innerHTML = `<p class="msg err">${esc(errText(e))}</p>`; }
+  });
+}
+
 /* ---------- Money (owner + accountant) ---------- */
 function screenMoney(main, tok) {
   main.innerHTML = `<p class="muted">جاري التحميل…</p>`;
@@ -3338,6 +3440,7 @@ function renderMoney(main, tok, pay, exp) {
     <h2 style="margin:0">${ico("wallet")} لوحة التحكم المالية</h2>
     <button class="btn soft sm" type="button" id="exportExcelBtn">${ico("download", "sm")} تصدير Excel</button>
   </div>
+  ${reportSectionHtml()}
   <h2>${ico("store")} أرباح الستور والكافتيريا (هذا الشهر)</h2><div class="panel" id="storeProfit" style="margin-bottom:14px"><p class="muted">جاري التحميل…</p></div>
   <h2>${ico("image")} إيصالات بانتظار المراجعة</h2><div class="rows" id="rcPending" style="margin-bottom:14px"></div>
   <div class="kpi-grid" style="margin-bottom:14px">
@@ -3397,6 +3500,7 @@ function renderMoney(main, tok, pay, exp) {
     <div class="row"><div class="name">${esc(p.memberName || "")} — ${money(p.amount)}</div><div class="meta">${esc(p.date)} · ${esc(p.note || "")}</div></div>`).join("")
     : `<div class="empty">لا توجد إيرادات هذا الشهر.</div>`}</div>`;
 
+  wireReports(main);
   $$("[data-inv]", main).forEach(b => b.addEventListener("click", () => withBusy(b, async () => {
     const p = payments.find(x => x.id === b.dataset.inv); if (!p) return;
     const mem = MEMBERS.find(m => m.id === p.memberId) || {};
@@ -3428,6 +3532,7 @@ function renderMoney(main, tok, pay, exp) {
         <div class="row"><div class="name">${esc(e.name || "")} <span class="muted">· ${esc(jobName(e))}</span></div>
           <div class="meta">${paid.has(e.id) ? "✔ تم صرف راتب هذا الشهر" : "لم يُصرف بعد"}</div>
           <div class="meta">حوافز: +${money(adjOf(e).b)} · خصومات: -${money(adjOf(e).d)} · الصافي: <b>${money(adjOf(e).net)}</b></div>
+          ${adj.filter(x => x.employeeId === e.id).map(x => `<div class="meta" style="display:flex;justify-content:space-between;align-items:center;gap:6px"><span>${x.type === "bonus" ? "+ حافز" : "− خصم"} ${money(x.amount)}${x.note ? " · " + esc(x.note) : ""}</span>${paid.has(e.id) ? "" : `<button class="btn ghost sm" type="button" data-deladj="${esc(x.id)}" aria-label="حذف">${ico("x", "sm")}</button>`}</div>`).join("")}
           <div class="acts" style="display:flex;gap:6px;align-items:center">
             <input type="number" inputmode="decimal" min="0" dir="ltr" style="width:110px" data-sal="${esc(e.id)}" value="${esc(Number(e.baseSalary) || "")}" placeholder="الراتب">
             <button class="btn ghost sm" type="button" data-adj="bonus:${esc(e.id)}" ${paid.has(e.id) ? "disabled" : ""}>+ حافز</button>
@@ -3464,6 +3569,10 @@ function renderMoney(main, tok, pay, exp) {
           closeModal(); toast("تم الحفظ"); renderOwner();
         } catch (er) { toast(errText(er)); }
       });
+    }));
+    $$("[data-deladj]", box).forEach(b => b.addEventListener("click", async () => {
+      if (!confirm("حذف هذا البند؟")) return;
+      try { await deleteDoc(ref("payroll_adjustments", b.dataset.deladj)); toast("تم الحذف"); renderOwner(); } catch (er) { toast(errText(er)); }
     }));
     $$("[data-sal]", box).forEach(inp => inp.addEventListener("change", async () => {
       const e = EMPLOYEES.find(x => x.id === inp.dataset.sal); if (!e) return;
@@ -3720,6 +3829,7 @@ async function startStaff(uid, profile, gym, gymId, support = false) {
   const mkJobs = () => {
     const jobs = [fast(() => getDoc(doc(db, "gyms", gymId, "meta", "public")))
       .then(s => { if (s.exists()) { G.gym = { ...G.gym, ...s.data() }; CUR = G.gym.currency || "EGP"; } }).catch(() => {})];
+    if (r === "owner" && !support) jobs.push(fast(() => getDoc(ref("meta", "private"))).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
     if (r === "owner" || r === "reception") jobs.push(loadMembers(), loadPlans(), loadProducts());
     if (r === "owner") jobs.push(loadEmployees());
     if (r === "accountant") jobs.push(loadEmployees().catch(() => {}));
@@ -4083,6 +4193,16 @@ document.addEventListener("click", ev => {
   LANG = LANG === "en" ? "ar" : "en";
   try { localStorage.setItem("gp_lang", LANG); } catch {}
   if (LANG === "ar") location.reload(); else { applyLang(); if (typeof G !== "undefined" && G) renderOwner(); document.querySelectorAll(".lang-mini").forEach(b => { b.textContent = "ع"; }); }
+});
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("[data-lang-set]"); if (!b) return;
+  const want = b.dataset.langSet === "en" ? "en" : "ar";
+  if (want === LANG) return;
+  LANG = want;
+  try { localStorage.setItem("gp_lang", LANG); } catch {}
+  if (LANG === "ar") { location.reload(); return; }
+  applyLang();
+  document.querySelectorAll("[data-lang-set]").forEach(x => x.classList.toggle("on", x.dataset.langSet === LANG));
 });
 if (LANG === "en") applyLang();
 
