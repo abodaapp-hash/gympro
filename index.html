@@ -434,6 +434,16 @@
   .fab { position: fixed; inset-inline-start: 16px; bottom: calc(80px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 50%; border: 0; background: var(--brand); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 22px rgba(234, 88, 12, .4); z-index: 12; }
   .fab .ico { width: 26px; height: 26px; }
   @media (min-width: 1024px) { .fab { bottom: 28px; } }
+
+  /* ---- v5: barcode, stock, salary ---- */
+  .bc-reader { border-radius: 12px; overflow: hidden; background: #000; min-height: 120px; }
+  .bc-reader video { width: 100% !important; }
+  .tag.low { background: var(--bad-bg); color: var(--danger); }
+  .sal-month { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .sal-month:last-child { border-bottom: 0; }
+  .sal-month .sm { font-size: 12.5px; color: var(--muted); }
+  .chip-ok { color: var(--ok); font-weight: 700; }
+  .chip-no { color: var(--warn); font-weight: 700; }
 </style>
 </head>
 <body>
@@ -450,6 +460,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import {
   getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
   createUserWithEmailAndPassword, sendPasswordResetEmail, updatePassword,
+  reauthenticateWithCredential, EmailAuthProvider,
   GoogleAuthProvider, signInWithPopup
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
@@ -880,6 +891,7 @@ function wireImgPicker(scope, id) {
 /* ---------- Modal ---------- */
 function escClose(e) { if (e.key === "Escape") closeModal(); }
 function closeModal() {
+  try { stopProductScan(); } catch {}
   const m = document.getElementById("modal");
   if (m) m.remove();
   document.body.style.overflow = "";
@@ -952,15 +964,48 @@ async function loadStoreProfit(box) {
   try {
     const sn = await getDocs(query(col("store_sales"), where("date", ">=", monthStart()), where("date", "<=", monthEnd())));
     const agg = { gym: { rev: 0, cost: 0, miss: 0 }, cafe: { rev: 0, cost: 0, miss: 0 } };
-    sn.docs.forEach(d => (d.data().items || []).forEach(it => {
-      const g = agg[it.category === "cafe" ? "cafe" : "gym"], q = Number(it.qty) || 0, rev = (Number(it.price) || 0) * q;
-      g.rev += rev;
-      if (it.hasCost) g.cost += (Number(it.cost) || 0) * q; else g.miss += rev;
-    }));
+    const prods = {}, cash = {};
+    sn.docs.forEach(d => {
+      const sale = d.data(), ck = sale.byName || "—";
+      (cash[ck] = cash[ck] || { n: 0, total: 0, credit: 0 }).n++;
+      cash[ck].total += Number(sale.total) || 0;
+      if (sale.mode === "credit") cash[ck].credit += Number(sale.total) || 0;
+      (sale.items || []).forEach(it => {
+        const g = agg[it.category === "cafe" ? "cafe" : "gym"], q = Number(it.qty) || 0, rev = (Number(it.price) || 0) * q;
+        g.rev += rev;
+        if (it.hasCost) g.cost += (Number(it.cost) || 0) * q; else g.miss += rev;
+        const k = it.id || it.name, pr = (prods[k] = prods[k] || { name: it.name, qty: 0, rev: 0, profit: 0 });
+        pr.qty += q; pr.rev += rev; if (it.hasCost) pr.profit += rev - (Number(it.cost) || 0) * q;
+      });
+    });
     const prof = g => g.rev - g.miss - g.cost;
     const row = (label, g) => `<div class="stat"><span>${label}</span><b>${money(prof(g))}</b></div><div class="meta" style="margin-bottom:8px">مبيعات ${money(g.rev)} · تكلفة ${money(g.cost)}${g.miss ? ` · بدون سعر شراء: ${money(g.miss)}` : ""}</div>`;
     box.innerHTML = row("منتجات الجيم", agg.gym) + row("الكافتيريا", agg.cafe) + `<div class="stat big"><span>إجمالي الربح</span><b>${money(prof(agg.gym) + prof(agg.cafe))}</b></div>`;
+    const tp = document.getElementById("topProducts");
+    if (tp) {
+      const top = Object.values(prods).sort((a, b) => b.qty - a.qty).slice(0, 8);
+      tp.innerHTML = top.length ? top.map((x, i) => `<div class="stat"><span>${i + 1}. ${esc(x.name)} <span class="muted">× ${x.qty}</span></span><b>${money(x.rev)}</b></div>${x.profit ? `<div class="meta" style="margin-bottom:6px">ربح ${money(x.profit)}</div>` : ""}`).join("") : `<div class="empty">لا توجد مبيعات هذا الشهر.</div>`;
+    }
+    const bc = document.getElementById("byCashier");
+    if (bc) {
+      const list = Object.entries(cash).sort((a, b) => b[1].total - a[1].total);
+      bc.innerHTML = list.length ? list.map(([n, v]) => `<div class="stat"><span>${esc(n)} <span class="muted">· ${v.n} عملية</span></span><b>${money(v.total)}</b></div>${v.credit ? `<div class="meta" style="margin-bottom:6px">منها آجل ${money(v.credit)}</div>` : ""}`).join("") : `<div class="empty">لا توجد مبيعات هذا الشهر.</div>`;
+    }
   } catch (e) { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
+}
+function inventoryHtml() {
+  const costV = PRODUCTS.reduce((a, p) => a + (Number(p.cost) || 0) * (Number(p.stock) || 0), 0);
+  const saleV = PRODUCTS.reduce((a, p) => a + (Number(p.price) || 0) * (Number(p.stock) || 0), 0);
+  const low = PRODUCTS.filter(isLowStock);
+  return `
+  <h2>${ico("package")} المخزون</h2>
+  <div class="panel" style="margin-bottom:14px">
+    <div class="stat"><span>عدد المنتجات</span><b>${PRODUCTS.length}</b></div>
+    <div class="stat"><span>قيمة المخزون بسعر الشراء</span><b>${money(costV)}</b></div>
+    <div class="stat"><span>قيمة المخزون بسعر البيع</span><b>${money(saleV)}</b></div>
+    <div class="stat big"><span>ربح متوقع من المخزون</span><b>${money(saleV - costV)}</b></div>
+    ${low.length ? `<div style="font-weight:700;margin:12px 0 6px;color:var(--danger)">${ico("alert", "sm")} منتجات قاربت على النفاد (${low.length})</div>${low.slice(0, 10).map(p => `<div class="stat"><span>${esc(p.name)}</span><b>${esc(p.stock ?? 0)}</b></div>`).join("")}` : ""}
+  </div>`;
 }
 async function loadStaffReceipts(box, q) {
   if (!box) return;
@@ -1180,11 +1225,24 @@ function wireCred(scope, c) {
   });
 }
 
-/* ---------- Change-password panel (all roles) ---------- */
+/* ---------- Change-password panel ---------- */
+// Staff (real e-mail): password is changed ONLY through a reset link sent to the registered e-mail.
+// Members (login e-mail is synthetic): the current password is required (re-authentication).
+const isStaffCtx = () => !!(G && ["owner", "accountant", "reception", "captain", "employee"].includes(G.profile?.role));
 function pwPanelHtml() {
+  if (isStaffCtx()) {
+    const em = auth.currentUser?.email || "";
+    return `
+  <h2>${ico("lock")} تغيير كلمة المرور</h2>
+  <div class="panel" id="pwBox">
+    <p class="hint" style="margin:0 0 10px">لأمان حسابك يتم تغيير كلمة المرور عبر رابط يصلك على الإيميل المسجل: <b dir="ltr">${esc(em)}</b></p>
+    <button class="btn" type="button" id="pwMailBtn">${ico("send")} إرسال رابط تغيير كلمة المرور</button>
+  </div>`;
+  }
   return `
   <h2>${ico("lock")} تغيير كلمة المرور</h2>
   <form class="panel" id="pwForm" novalidate>
+    <div class="field"><label for="np0">كلمة المرور الحالية</label><input id="np0" type="password" dir="ltr" autocomplete="current-password" maxlength="128"></div>
     <div class="field"><label for="np1">كلمة المرور الجديدة</label><input id="np1" type="password" dir="ltr" autocomplete="new-password" maxlength="128"></div>
     <div class="field"><label for="np2">تأكيد كلمة المرور</label><input id="np2" type="password" dir="ltr" autocomplete="new-password" maxlength="128">
     <div class="hint">8 أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام.</div></div>
@@ -1192,16 +1250,31 @@ function pwPanelHtml() {
   </form>`;
 }
 function wirePwForm(scope = document) {
-  const f = $("#pwForm", scope); if (!f) return;
+  const mb = $("#pwMailBtn", scope);
+  if (mb) mb.addEventListener("click", async () => {
+    const em = auth.currentUser?.email;
+    if (!em) return toast("لا يوجد إيميل مسجل لهذا الحساب.");
+    mb.disabled = true;
+    try { await sendPasswordResetEmail(auth, em); toast("تم إرسال رابط تغيير كلمة المرور إلى الإيميل"); setTimeout(() => { mb.disabled = false; }, 30000); }
+    catch (e) { mb.disabled = false; toast(errText(e)); }
+  });
+  const f = $("#pwForm", scope); if (!f || f.tagName !== "FORM") return;
   f.addEventListener("submit", async ev => {
     ev.preventDefault();
-    const a = $("#np1", f).value, b = $("#np2", f).value;
+    const old = $("#np0", f).value, a = $("#np1", f).value, b = $("#np2", f).value;
+    if (!old) return toast("اكتب كلمة المرور الحالية.");
     const pe = pwError(a); if (pe) return toast(pe);
     if (a !== b) return toast("كلمتا المرور غير متطابقتين.");
+    if (a === old) return toast("كلمة المرور الجديدة مطابقة للحالية.");
     const btn = $("#pwBtn", f); btn.disabled = true;
-    try { await updatePassword(auth.currentUser, a); f.reset(); toast("تم تغيير كلمة المرور"); }
-    catch (e) { toast(errText(e)); }
-    finally { btn.disabled = false; }
+    try {
+      await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, old));
+      await updatePassword(auth.currentUser, a);
+      f.reset(); toast("تم تغيير كلمة المرور");
+    } catch (e) {
+      if (["auth/invalid-credential", "auth/wrong-password"].includes(e.code)) toast("كلمة المرور الحالية غير صحيحة.");
+      else toast(errText(e));
+    } finally { btn.disabled = false; }
   });
 }
 
@@ -1693,7 +1766,7 @@ let charts = [];
 
 const col = name => collection(db, "gyms", G.gymId, name);
 const ref = (name, id) => doc(db, "gyms", G.gymId, name, id);
-const role = () => G?.profile?.role || "owner";
+const role = () => G?.profile?.role || "";
 const isOwner = () => role() === "owner";
 const isAccountant = () => role() === "accountant";
 const isReception = () => role() === "reception";
@@ -1715,6 +1788,7 @@ function reminderText(m) {
 
 function stopScanner() {
   if (scanner) { const s = scanner; scanner = null; s.stop().then(() => s.clear()).catch(() => {}); }
+  stopProductScan(); detachWedge();
 }
 
 function nav(tab, sub = null) {
@@ -1729,6 +1803,7 @@ function tabsForRole() {
   const r = role();
   if (r === "accountant") return [["money", "المالية", "chart"], ["punch", "بصمتي", "mapPin"], ["settings", "حسابي", "settings"]];
   if (r === "reception") return [["members", "الأعضاء", "users"], ["checkin", "الحضور", "qr"], ["store", "الستور", "store"], ["punch", "بصمتي", "mapPin"], ["settings", "حسابي", "settings"]];
+  if (r !== "owner") return [];            // deny by default (captain / employee / unknown)
   return [
     ["home", "الرئيسية", "home"], ["members", "الأعضاء", "users"], ["checkin", "الحضور", "qr"],
     ["staff", "الموظفون", "mapPin"], ["store", "الستور", "store"], ["broadcast", "التغذية", "whatsapp"],
@@ -1736,10 +1811,19 @@ function tabsForRole() {
   ];
 }
 
+// One entry point for re-drawing the current screen according to the role
+function rerender() {
+  if (!G) return;
+  if (["captain", "employee"].includes(role())) { startEmployee(G.uid, G.profile, G.gym); return; }
+  renderOwner();
+}
+
 function renderOwner() {
+  if (G && ["captain", "employee"].includes(role())) return rerender();
   RT++;
   const tok = RT;
   const tabs = tabsForRole();
+  if (!tabs.length) return viewBlocked("صلاحية غير معروفة", "تواصل مع الإدارة.");
   if (!tabs.some(t => t[0] === S.tab)) S.tab = tabs[0][0];
   const end = toDate(G.gym.subscriptionEnd);
   const MAIN_N = 4;                       // on phones: 4 tabs + "More" when there are more than 5
@@ -3021,45 +3105,182 @@ async function renderPunchPanel(box, tok) {
 }
 
 function screenPunch(main, tok) {
-  main.innerHTML = `<h2>${ico("mapPin")} بصمة الحضور والانصراف</h2><div id="myPunch"></div>`;
+  main.innerHTML = `<h2>${ico("mapPin")} بصمة الحضور والانصراف</h2><div id="myPunch"></div><div id="mySalary"></div>`;
   renderPunchPanel($("#myPunch", main), tok);
+  renderSalaryPanel($("#mySalary", main), tok);
 }
 
+/* ---------- Employee: my salary & months ---------- */
+const monthLabel = mk => {
+  const [y, m] = String(mk).split("-").map(Number);
+  try { return new Date(y, m - 1, 1).toLocaleDateString(LANG === "en" ? "en-GB" : "ar-EG-u-nu-latn", { month: "long", year: "numeric" }); } catch { return mk; }
+};
+async function renderSalaryPanel(box, tok) {
+  if (!box || !G || role() === "owner") return;
+  const uid = G.uid;
+  box.innerHTML = `<h2>${ico("wallet")} مرتبي</h2><div class="panel"><p class="muted">جاري التحميل…</p></div>`;
+  let emp = null, adj = [], paid = [];
+  try {
+    const eSnap = await getDoc(ref("employees", uid));
+    if (eSnap.exists()) emp = eSnap.data();
+    const [aS, pS] = await Promise.all([
+      getDocs(query(col("payroll_adjustments"), where("employeeId", "==", uid))).catch(() => null),
+      getDocs(query(col("expenses"), where("employeeId", "==", uid), where("type", "==", "salary"))).catch(() => null)
+    ]);
+    if (aS) adj = aS.docs.map(d => d.data());
+    if (pS) paid = pS.docs.map(d => d.data());
+  } catch (e) {
+    if (tok !== RT) return;
+    box.innerHTML = `<h2>${ico("wallet")} مرتبي</h2><div class="panel"><p class="msg err">${ico("alert", "sm")} ${esc(errText(e))}</p></div>`;
+    return;
+  }
+  if (tok !== RT || !document.body.contains(box)) return;
+  const base = Number(emp?.baseSalary) || 0;
+  if (!base && !adj.length && !paid.length) {
+    box.innerHTML = `<h2>${ico("wallet")} مرتبي</h2><div class="panel empty">لم يحدد المدير راتبك بعد.</div>`;
+    return;
+  }
+  const mk = monthStart().slice(0, 7);
+  const bd = m => { const a = adj.filter(x => x.month === m); return { a, b: sum(a.filter(x => x.type === "bonus")), d: sum(a.filter(x => x.type === "deduction")) }; };
+  const cur = bd(mk), curPaid = paid.find(x => x.month === mk), net = base + cur.b - cur.d;
+  const months = [...new Set([...adj.map(x => x.month), ...paid.map(x => x.month)].filter(m => m && m !== mk))].sort().reverse().slice(0, 12);
+  const totalPaid = sum(paid);
+  box.innerHTML = `
+  <h2>${ico("wallet")} مرتبي</h2>
+  <div class="panel" style="margin-bottom:14px">
+    <div class="stat"><span>الشهر</span><b>${esc(monthLabel(mk))}</b></div>
+    <div class="stat"><span>الراتب الأساسي</span><b>${money(base)}</b></div>
+    <div class="stat"><span>حوافز</span><b>${money(cur.b)}</b></div>
+    <div class="stat"><span>خصومات</span><b>${money(cur.d)}</b></div>
+    <div class="stat big"><span>صافي الراتب</span><b>${money(net)}</b></div>
+    <div class="stat"><span>الحالة</span><b class="${curPaid ? "chip-ok" : "chip-no"}">${curPaid ? "تم الصرف" + (curPaid.date ? " · " + esc(curPaid.date) : "") : "لم يُصرف بعد"}</b></div>
+    ${cur.a.length ? `<div style="margin-top:8px">${cur.a.map(x => `<div class="meta">${x.type === "bonus" ? "+ حافز" : "− خصم"} ${money(x.amount)}${x.note ? " · " + esc(x.note) : ""}</div>`).join("")}</div>` : ""}
+  </div>
+  <h2>${ico("wallet")} سجل الشهور</h2>
+  <div class="panel">
+    <div class="stat"><span>إجمالي ما تم صرفه لك</span><b>${money(totalPaid)}</b></div>
+    ${months.length ? months.map(m => {
+      const x = bd(m), p = paid.find(r => r.month === m);
+      return `<div class="sal-month"><div><div style="font-weight:700">${esc(monthLabel(m))}</div>
+        <div class="sm">${x.b ? "حوافز " + money(x.b) : ""}${x.b && x.d ? " · " : ""}${x.d ? "خصومات " + money(x.d) : ""}${!x.b && !x.d ? "—" : ""}</div></div>
+        <div style="text-align:end"><div class="${p ? "chip-ok" : "chip-no"}">${p ? "تم الصرف" : "لم يُصرف"}</div>${p ? `<div class="sm">${money(p.amount)}${p.date ? " · " + esc(p.date) : ""}</div>` : ""}</div></div>`;
+    }).join("") : `<div class="empty" style="padding:12px">لا توجد شهور سابقة بعد.</div>`}
+  </div>`;
+}
+
+/* ---------- Barcode: camera + hardware (keyboard) scanners ---------- */
+let pScanner = null, pScanLock = "", pScanLockTs = 0, wedgeHandler = null;
+const BC_BTN_OFF = () => `${ico("camera", "sm")} كاميرا`;
+const BC_BTN_ON = () => `${ico("camera", "sm")} إيقاف`;
+async function startProductScan(readerId, onCode, btn) {
+  if (pScanner) { stopProductScan(); return; }
+  Sound.unlock();
+  const box = document.getElementById(readerId); if (!box) return;
+  box.style.display = "block";
+  try {
+    const mod = await import("https://esm.sh/html5-qrcode@2.3.8");
+    const H = mod.Html5Qrcode || (mod.default && mod.default.Html5Qrcode);
+    const FMT = mod.Html5QrcodeSupportedFormats || (mod.default && mod.default.Html5QrcodeSupportedFormats);
+    const cfg = { verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } };
+    if (FMT) cfg.formatsToSupport = [FMT.EAN_13, FMT.EAN_8, FMT.UPC_A, FMT.UPC_E, FMT.CODE_128, FMT.CODE_39, FMT.ITF, FMT.QR_CODE].filter(v => v !== undefined);
+    const sc = new H(readerId, cfg);
+    pScanner = sc;
+    if (btn) btn.innerHTML = BC_BTN_ON();
+    await sc.start({ facingMode: "environment" }, { fps: 12, qrbox: { width: 280, height: 140 } }, text => {
+      const now = Date.now();
+      if (text === pScanLock && now - pScanLockTs < 1500) return;   // ignore the same code read repeatedly
+      pScanLock = text; pScanLockTs = now;
+      onCode(String(text).trim());
+    }, () => {});
+  } catch {
+    pScanner = null; box.style.display = "none";
+    if (btn) btn.innerHTML = BC_BTN_OFF();
+    toast("تعذر تشغيل الكاميرا. اسمح للمتصفح باستخدامها.");
+  }
+}
+function stopProductScan() {
+  if (pScanner) { const sc = pScanner; pScanner = null; sc.stop().then(() => sc.clear()).catch(() => {}); }
+  document.querySelectorAll(".bc-reader").forEach(b => { b.style.display = "none"; });
+  document.querySelectorAll("[data-bcscan]").forEach(b => { b.innerHTML = BC_BTN_OFF(); });
+}
+// A USB / Bluetooth scanner "types" the code and presses Enter. If nothing is focused, send the keys to #bcManual.
+function attachWedge() {
+  detachWedge();
+  wedgeHandler = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !e.key || e.key.length !== 1) return;
+    const t = e.target; if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    const inp = document.getElementById("bcManual"); if (inp) inp.focus();
+  };
+  document.addEventListener("keydown", wedgeHandler, true);
+}
+function detachWedge() { if (wedgeHandler) { document.removeEventListener("keydown", wedgeHandler, true); wedgeHandler = null; } }
+
+const isLowStock = p => (Number(p.stock) || 0) <= (p.minStock != null && p.minStock !== "" ? Number(p.minStock) : 5);
+const findByBarcode = code => { const c = String(code || "").trim(); return c ? PRODUCTS.find(x => String(x.barcode || "").trim() === c) || null : null; };
+
 /* ---------- Store & Cafeteria ---------- */
+function addToCart(p) {
+  const stock = Number(p.stock) || 0;
+  const ex = S.cart.find(c => c.id === p.id);
+  if (ex) { if (ex.qty >= stock) { Sound.bad(); toast("لا توجد كمية إضافية في المخزون."); return false; } ex.qty++; return true; }
+  if (stock <= 0) { Sound.bad(); toast("نفد المخزون"); return false; }
+  S.cart.push({ id: p.id, name: p.name, price: Number(p.price), qty: 1, category: p.category, cost: Number(p.cost) || 0, hasCost: Number(p.cost) > 0 });
+  return true;
+}
+
 function screenStore(main) {
-  const CATS = { gym: "منتجات الجيم", cafe: "الكافتيريا" };
   if (!isOwner()) S.storeTab = "pos";
+  stopProductScan();
   main.innerHTML = `
   ${isOwner() ? `<div class="seg">
     <button class="${S.storeTab === "pos" ? "active" : ""}" data-st="pos">${ico("cart", "sm")} نقطة البيع</button>
     <button class="${S.storeTab === "manage" ? "active" : ""}" data-st="manage">${ico("package", "sm")} إدارة المنتجات</button>
   </div>` : ""}
   <div id="storeBody"></div>`;
-
-  $$(".seg button", main).forEach(b => b.addEventListener("click", () => { S.storeTab = b.dataset.st; S.editProd = null; screenStore(main); }));
+  $$(".seg button[data-st]", main).forEach(b => b.addEventListener("click", () => { S.storeTab = b.dataset.st; S.editProd = null; screenStore(main); }));
   if (isOwner()) {
     const fab = document.createElement("button");
     fab.type = "button"; fab.className = "fab"; fab.setAttribute("aria-label", "إضافة منتج جديد"); fab.innerHTML = ico("plus");
     fab.addEventListener("click", () => openProductModal(null, main));
     main.appendChild(fab);
   }
+  attachWedge();
   const body = $("#storeBody", main);
+  if (S.storeTab === "pos") posView(body, main); else manageView(body, main);
+}
 
-  if (S.storeTab === "pos") {
-    const filtered = PRODUCTS.filter(p => S.storeCat === "all" || p.category === S.storeCat);
-    const total = S.cart.reduce((a, c) => a + c.price * c.qty, 0);
-
-    body.innerHTML = `
-    <div class="toolbar">
-      <select id="scFilter" style="max-width:100%">
-        <option value="all">كل الأقسام (الجيم + الكافتيريا)</option>
-        <option value="cafe">الكافتيريا والمشروبات</option>
-        <option value="gym">منتجات ومكملات الجيم</option>
-      </select>
+/* ----- point of sale: barcode + search + category chips + cart ----- */
+function posView(body, main) {
+  const CATS = { gym: "منتجات الجيم", cafe: "الكافتيريا" };
+  S.storeQ = S.storeQ || "";
+  body.innerHTML = `
+  <div class="panel" style="margin-bottom:12px">
+    <div class="pwrow">
+      <input id="bcManual" dir="ltr" autocomplete="off" enterkeyhint="done" placeholder="امسح الباركود أو اكتبه ثم Enter" aria-label="الباركود">
+      <button class="btn soft sm" type="button" id="bcOk" style="width:auto" aria-label="إضافة">${ico("check", "sm")}</button>
+      <button class="btn soft sm" type="button" data-bcscan style="width:auto">${BC_BTN_OFF()}</button>
     </div>
-    ${filtered.length ? `
+    <div id="bcReader" class="bc-reader" style="display:none;margin-top:10px"></div>
+    <div id="bcMsg" class="hint" style="margin-top:6px;min-height:20px"></div>
+  </div>
+  <div class="seg" id="catChips">
+    ${[["all", "الكل"], ["gym", "الجيم"], ["cafe", "الكافتيريا"]].map(([k, l]) => `<button type="button" data-cat="${k}" class="${S.storeCat === k ? "active" : ""}">${l}</button>`).join("")}
+  </div>
+  <div class="field"><input id="pSearch" type="search" value="${esc(S.storeQ)}" placeholder="بحث باسم المنتج أو الباركود"></div>
+  <div id="posGrid"></div>
+  <h2>${ico("cart")} سلة المشتريات</h2>
+  <div class="panel" id="posCart"></div>`;
+
+  const msg = html => { const m = $("#bcMsg", body); if (m) m.innerHTML = html; };
+
+  const renderGrid = () => {
+    const q = (S.storeQ || "").trim().toLowerCase();
+    const list = PRODUCTS.filter(p => (S.storeCat === "all" || p.category === S.storeCat) &&
+      (!q || (p.name || "").toLowerCase().includes(q) || String(p.barcode || "").includes(q)));
+    const g = $("#posGrid", body); if (!g) return;
+    g.innerHTML = list.length ? `
     <div class="prod-grid">
-      ${filtered.map(p => {
+      ${list.map(p => {
         const out = (Number(p.stock) || 0) <= 0;
         return `
         <button class="prod-card" data-addc="${esc(p.id)}" ${out ? "disabled" : ""}>
@@ -3074,64 +3295,60 @@ function screenStore(main) {
           </div>
         </button>`;
       }).join("")}
-    </div>` : `<div class="panel empty" style="margin-bottom:16px">لا توجد منتجات في هذا القسم.</div>`}
-
-    <h2>${ico("cart")} سلة المشتريات</h2>
-    <div class="panel">
-      ${S.cart.length ? `
-        ${S.cart.map(item => `
-          <div class="cart-item">
-            <div><div style="font-weight:700">${esc(item.name)}</div>
-            <div class="muted" style="font-size:13px">${money(item.price)} × ${item.qty} = <b>${money(item.price * item.qty)}</b></div></div>
-            <div class="qty-ctrl">
-              <button type="button" data-dec="${esc(item.id)}" aria-label="إنقاص">${ico("minus", "sm")}</button>
-              <b>${item.qty}</b>
-              <button type="button" data-inc="${esc(item.id)}" aria-label="زيادة">${ico("plus", "sm")}</button>
-            </div>
-          </div>`).join("")}
-        <div class="stat big" style="margin-top:8px"><span>الإجمالي</span><b>${money(total)}</b></div>
-        <div class="field" style="margin-top:12px">
-          <label for="payMode">طريقة الدفع</label>
-          <select id="payMode"><option value="cash">دفع نقدي الآن (كاش)</option><option value="credit">إضافة على حساب عضو (آجل)</option></select>
-        </div>
-        <div class="field" id="creditMemberBox" style="display:none">
-          <label for="creditMember">اختر العضو</label>
-          <select id="creditMember"><option value="">-- اختر العضو --</option>
-            ${MEMBERS.slice().sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar")).map(m => `<option value="${esc(m.id)}">${esc(m.name)} (كود ${esc(m.code)})</option>`).join("")}
-          </select>
-        </div>
-        <button class="btn" id="checkoutBtn" style="margin-top:8px">${ico("check")} إتمام عملية البيع</button>
-      ` : `<div class="empty" style="padding:14px">اضغط على أي منتج بالأعلى لإضافته للسلة.</div>`}
-    </div>`;
-
-    $("#scFilter").value = S.storeCat;
-    $("#scFilter").addEventListener("change", e => { S.storeCat = e.target.value; screenStore(main); });
-
-    $$("[data-addc]", body).forEach(b => b.addEventListener("click", () => {
+    </div>` : `<div class="panel empty" style="margin-bottom:16px">لا توجد منتجات في هذا القسم.</div>`;
+    $$("[data-addc]", g).forEach(b => b.addEventListener("click", () => {
       const p = PRODUCTS.find(x => x.id === b.dataset.addc);
-      if (!p) return;
-      const ex = S.cart.find(c => c.id === p.id);
-      if (ex) { if (ex.qty >= Number(p.stock)) return toast("لا توجد كمية إضافية في المخزون."); ex.qty++; }
-      else S.cart.push({ id: p.id, name: p.name, price: Number(p.price), qty: 1, category: p.category, cost: Number(p.cost) || 0, hasCost: Number(p.cost) > 0 });
-      screenStore(main);
+      if (p && addToCart(p)) renderCart();
     }));
-    $$("[data-inc]", body).forEach(b => b.addEventListener("click", () => {
-      const p = PRODUCTS.find(x => x.id === b.dataset.inc);
-      const item = S.cart.find(c => c.id === b.dataset.inc);
-      if (item && p && item.qty < Number(p.stock)) { item.qty++; screenStore(main); }
+  };
+
+  const renderCart = () => {
+    const box = $("#posCart", body); if (!box) return;
+    const pm0 = $("#payMode", box);
+    if (pm0) { S.payMode = pm0.value; S.creditMember = ($("#creditMember", box) || {}).value || ""; }
+    const mode0 = S.payMode || "cash";
+    const total = S.cart.reduce((a, c) => a + c.price * c.qty, 0);
+    box.innerHTML = S.cart.length ? `
+      ${S.cart.map(item => `
+        <div class="cart-item">
+          <div><div style="font-weight:700">${esc(item.name)}</div>
+          <div class="muted" style="font-size:13px">${money(item.price)} × ${item.qty} = <b>${money(item.price * item.qty)}</b></div></div>
+          <div class="qty-ctrl">
+            <button type="button" data-dec="${esc(item.id)}" aria-label="إنقاص">${ico("minus", "sm")}</button>
+            <b>${item.qty}</b>
+            <button type="button" data-inc="${esc(item.id)}" aria-label="زيادة">${ico("plus", "sm")}</button>
+          </div>
+        </div>`).join("")}
+      <div class="stat big" style="margin-top:8px"><span>الإجمالي</span><b>${money(total)}</b></div>
+      <div class="field" style="margin-top:12px">
+        <label for="payMode">طريقة الدفع</label>
+        <select id="payMode"><option value="cash" ${mode0 === "cash" ? "selected" : ""}>دفع نقدي الآن (كاش)</option><option value="credit" ${mode0 === "credit" ? "selected" : ""}>إضافة على حساب عضو (آجل)</option></select>
+      </div>
+      <div class="field" id="creditMemberBox" style="display:${mode0 === "credit" ? "block" : "none"}">
+        <label for="creditMember">اختر العضو</label>
+        <select id="creditMember"><option value="">-- اختر العضو --</option>
+          ${MEMBERS.slice().sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar")).map(m => `<option value="${esc(m.id)}" ${S.creditMember === m.id ? "selected" : ""}>${esc(m.name)} (كود ${esc(m.code)})</option>`).join("")}
+        </select>
+      </div>
+      <button class="btn" id="checkoutBtn" style="margin-top:8px">${ico("check")} إتمام عملية البيع</button>
+    ` : `<div class="empty" style="padding:14px">امسح باركود أو اضغط على أي منتج لإضافته للسلة.</div>`;
+
+    $$("[data-inc]", box).forEach(b => b.addEventListener("click", () => {
+      const p = PRODUCTS.find(x => x.id === b.dataset.inc), item = S.cart.find(c => c.id === b.dataset.inc);
+      if (item && p && item.qty < Number(p.stock)) { item.qty++; renderCart(); }
       else toast("وصلت للحد الأقصى المتاح بالمخزون.");
     }));
-    $$("[data-dec]", body).forEach(b => b.addEventListener("click", () => {
+    $$("[data-dec]", box).forEach(b => b.addEventListener("click", () => {
       const idx = S.cart.findIndex(c => c.id === b.dataset.dec);
-      if (idx > -1) { S.cart[idx].qty--; if (S.cart[idx].qty <= 0) S.cart.splice(idx, 1); screenStore(main); }
+      if (idx > -1) { S.cart[idx].qty--; if (S.cart[idx].qty <= 0) S.cart.splice(idx, 1); renderCart(); }
     }));
-    const modeSel = $("#payMode", body);
-    if (modeSel) modeSel.addEventListener("change", () => { $("#creditMemberBox").style.display = modeSel.value === "credit" ? "block" : "none"; });
+    const modeSel = $("#payMode", box);
+    if (modeSel) modeSel.addEventListener("change", () => { S.payMode = modeSel.value; $("#creditMemberBox", box).style.display = modeSel.value === "credit" ? "block" : "none"; });
 
-    const chk = $("#checkoutBtn", body);
+    const chk = $("#checkoutBtn", box);
     if (chk) chk.addEventListener("click", async () => {
-      const mode = $("#payMode").value;
-      const memberId = mode === "credit" ? $("#creditMember").value : "";
+      const mode = $("#payMode", box).value;
+      const memberId = mode === "credit" ? $("#creditMember", box).value : "";
       const member = memberId ? MEMBERS.find(m => m.id === memberId) : null;
       if (mode === "credit" && !member) return toast("اختر العضو لإضافة المبلغ على حسابه.");
       chk.disabled = true; chk.textContent = "جاري التسجيل…";
@@ -3141,7 +3358,7 @@ function screenStore(main) {
         for (const item of S.cart) batch.update(ref("products", item.id), { stock: increment(-item.qty) });
         batch.set(doc(col("store_sales")), {
           items: S.cart, total, mode, memberId: member ? member.id : null,
-          memberName: member ? member.name : "عميل نقدي", date: todayStr(), ts: serverTimestamp(), by: G.uid
+          memberName: member ? member.name : "عميل نقدي", date: todayStr(), ts: serverTimestamp(), by: G.uid, byName: G.profile?.name || ""
         });
         if (mode === "cash") {
           batch.set(doc(col("payments")), {
@@ -3157,51 +3374,142 @@ function screenStore(main) {
           if (p) p.stock = Math.max(0, (Number(p.stock) || 0) - item.qty);
         }
         if (member) member.balance = Number(member.balance || 0) + total;
-        S.cart = [];
+        S.cart = []; S.payMode = "cash"; S.creditMember = "";
+        Sound.ok();
         toast(mode === "cash" ? `تم بيع بقيمة ${money(total)}` : `تمت إضافة ${money(total)} على حساب ${member.name}`);
-        screenStore(main);
+        renderGrid(); renderCart();
       } catch (e) { chk.disabled = false; chk.innerHTML = `${ico("check")} إتمام عملية البيع`; toast(errText(e)); }
     });
-    return;
-  }
+  };
 
-  // ---- manage tab: product cards + "+" button ----
+  const onCode = raw => {
+    const code = String(raw || "").trim(); if (!code) return;
+    const p = findByBarcode(code);
+    if (!p) { Sound.bad(); msg(`<span style="color:var(--danger)">منتج غير مسجل: <b dir="ltr">${esc(code)}</b></span>`); return; }
+    if (addToCart(p)) {
+      Sound.ok();
+      const q = S.cart.find(c => c.id === p.id)?.qty || 1;
+      msg(`<span style="color:var(--ok)">✓ ${esc(p.name)} × ${q}</span>`);
+      renderGrid(); renderCart();
+    }
+  };
+
+  const inp = $("#bcManual", body);
+  inp.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault(); onCode(inp.value); inp.value = "";
+  });
+  $("#bcOk", body).addEventListener("click", () => { onCode(inp.value); inp.value = ""; inp.focus(); });
+  const camBtn = $("[data-bcscan]", body);
+  camBtn.addEventListener("click", () => startProductScan("bcReader", onCode, camBtn));
+  $$("#catChips button", body).forEach(b => b.addEventListener("click", () => {
+    S.storeCat = b.dataset.cat;
+    $$("#catChips button", body).forEach(x => x.classList.toggle("active", x === b));
+    renderGrid();
+  }));
+  $("#pSearch", body).addEventListener("input", e => { S.storeQ = e.target.value; renderGrid(); });
+  renderGrid(); renderCart();
+  try { if (window.matchMedia("(pointer:fine)").matches) inp.focus(); } catch {}
+}
+
+/* ----- manage products: scan to find / add, search, restock ----- */
+function manageView(body, main) {
   const CAT_LABEL = { gym: "منتجات الجيم", cafe: "الكافتيريا" };
+  S.storeQ = S.storeQ || "";
   body.innerHTML = `
   <div class="top" style="margin-bottom:12px">
     <h2 style="margin:0">${ico("package")} المنتجات (${PRODUCTS.length})</h2>
     <button class="btn sm" type="button" id="addProdBtn">${ico("plus", "sm")} منتج جديد</button>
   </div>
-  ${PRODUCTS.length ? `<div class="prod-grid manage">${PRODUCTS.map(p => `
+  <div class="panel" style="margin-bottom:12px">
+    <div class="pwrow">
+      <input id="bcManual" dir="ltr" autocomplete="off" enterkeyhint="done" placeholder="امسح باركود لعرض المنتج أو إضافته" aria-label="الباركود">
+      <button class="btn soft sm" type="button" data-bcscan style="width:auto">${BC_BTN_OFF()}</button>
+    </div>
+    <div id="bcReader" class="bc-reader" style="display:none;margin-top:10px"></div>
+    <div id="bcResult" style="margin-top:8px"></div>
+  </div>
+  <div class="field"><input id="pSearch" type="search" value="${esc(S.storeQ)}" placeholder="بحث باسم المنتج أو الباركود"></div>
+  <div id="mgGrid"></div>`;
+
+  const detailHtml = p => `
+    <div class="stat"><span>${esc(p.name)}</span><b>${money(p.price)}</b></div>
+    <div class="meta">${esc(CAT_LABEL[p.category] || "")} · المتاح ${esc(p.stock ?? 0)} · ${Number(p.cost) > 0 ? `ربح القطعة <b>${money((Number(p.price) || 0) - Number(p.cost))}</b>` : "بدون سعر شراء"} · <span dir="ltr">${esc(p.barcode || "")}</span></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn ghost sm" data-act="edit" data-id="${esc(p.id)}">${ico("edit", "sm")} تعديل</button>
+      <button class="btn soft sm" data-act="restock" data-id="${esc(p.id)}">${ico("plus", "sm")} توريد</button>
+    </div>`;
+
+  const act = e => {
+    const b = e.target.closest("button[data-act]"); if (!b) return;
+    const p = PRODUCTS.find(x => x.id === b.dataset.id); if (!p) return;
+    if (b.dataset.act === "edit") openProductModal(p, main);
+    else if (b.dataset.act === "restock") openRestockModal(p, main);
+    else if (b.dataset.act === "del") {
+      if (!confirm("حذف هذا المنتج نهائيًا؟")) return;
+      deleteDoc(ref("products", p.id)).then(() => loadProducts()).then(() => { toast("تم حذف المنتج"); screenStore(main); }).catch(err => toast(errText(err)));
+    }
+  };
+
+  const renderMg = () => {
+    const q = (S.storeQ || "").trim().toLowerCase();
+    const list = PRODUCTS.filter(p => !q || (p.name || "").toLowerCase().includes(q) || String(p.barcode || "").includes(q));
+    const g = $("#mgGrid", body);
+    g.innerHTML = list.length ? `<div class="prod-grid manage">${list.map(p => `
     <div class="prod-card static">
       ${imgTag(p.imgUrl, "prod-thumb", p.name) || `<div class="prod-thumb ph">${ico("package")}</div>`}
       <div class="pname">${esc(p.name)}</div>
       <div class="pprice">${money(p.price)}</div>
       <div class="pstock">${Number(p.cost) > 0 ? `شراء ${money(p.cost)} · ربح القطعة <b>${money((Number(p.price) || 0) - Number(p.cost))}</b>` : "بدون سعر شراء"}</div>
-      <div class="pstock">${esc(CAT_LABEL[p.category] || "")} · المتاح ${esc(p.stock ?? 0)}</div>
-      <div style="display:flex;gap:8px;margin-top:10px">
-        <button class="btn ghost sm" data-editpr="${esc(p.id)}">${ico("edit", "sm")} تعديل</button>
-        <button class="btn danger sm" data-delpr="${esc(p.id)}">${ico("trash", "sm")} حذف</button>
+      <div class="pstock">${esc(CAT_LABEL[p.category] || "")} · المتاح ${esc(p.stock ?? 0)} ${isLowStock(p) ? `<span class="tag low">قارب على النفاد</span>` : ""}</div>
+      <div class="pstock" dir="ltr" style="text-align:start">${p.barcode ? esc(p.barcode) : `<span class="muted">بدون باركود</span>`}</div>
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn soft sm" data-act="restock" data-id="${esc(p.id)}">${ico("plus", "sm")} توريد</button>
+        <button class="btn ghost sm" data-act="edit" data-id="${esc(p.id)}">${ico("edit", "sm")} تعديل</button>
+        <button class="btn danger sm" data-act="del" data-id="${esc(p.id)}">${ico("trash", "sm")} حذف</button>
       </div>
-    </div>`).join("")}</div>`
-    : `<div class="panel empty">لا توجد منتجات بعد. اضغط «منتج جديد» لإضافة أول منتج.</div>`}`;
+    </div>`).join("")}</div>` : `<div class="panel empty">${PRODUCTS.length ? "لا توجد نتائج." : "لا توجد منتجات بعد. اضغط «منتج جديد» لإضافة أول منتج."}</div>`;
+  };
 
+  const onCode = raw => {
+    const code = String(raw || "").trim(); if (!code) return;
+    const r = $("#bcResult", body), p = findByBarcode(code);
+    if (!p) {
+      Sound.warn();
+      r.innerHTML = `<div class="panel" style="background:var(--warn-bg)"><div>الباركود <b dir="ltr">${esc(code)}</b> غير مسجل.</div>
+        <button class="btn sm" type="button" id="bcNew" style="margin-top:8px">${ico("plus", "sm")} إضافة منتج بهذا الباركود</button></div>`;
+      $("#bcNew", r).addEventListener("click", () => openProductModal({ barcode: code }, main));
+      return;
+    }
+    Sound.ok();
+    r.innerHTML = `<div class="panel" style="background:var(--ok-bg)">${detailHtml(p)}</div>`;
+  };
+
+  body.addEventListener("click", act);
   $("#addProdBtn", body).addEventListener("click", () => openProductModal(null, main));
-  $$("[data-editpr]", body).forEach(b => b.addEventListener("click", () => openProductModal(PRODUCTS.find(p => p.id === b.dataset.editpr), main)));
-  $$("[data-delpr]", body).forEach(b => b.addEventListener("click", async () => {
-    if (!confirm("حذف هذا المنتج نهائيًا؟")) return;
-    try { await deleteDoc(ref("products", b.dataset.delpr)); await loadProducts(); toast("تم حذف المنتج"); screenStore(main); }
-    catch (e) { toast(errText(e)); }
-  }));
+  const inp = $("#bcManual", body);
+  inp.addEventListener("keydown", e => { if (e.key !== "Enter") return; e.preventDefault(); onCode(inp.value); inp.value = ""; });
+  const camBtn = $("[data-bcscan]", body);
+  camBtn.addEventListener("click", () => startProductScan("bcReader", onCode, camBtn));
+  $("#pSearch", body).addEventListener("input", e => { S.storeQ = e.target.value; renderMg(); });
+  renderMg();
 }
 
-/* ---------- Product modal: image (+), name, price + currency, save ---------- */
+/* ---------- Product modal: image, barcode, name, price, cost, stock ---------- */
 function openProductModal(editing, main) {
+  const isEdit = !!(editing && editing.id);
   const gymCur = G.gym.currency || "EGP";
   const ov = openModal(`
-    <div class="modal-h"><b>${editing ? "تعديل منتج" : "منتج جديد"}</b>
+    <div class="modal-h"><b>${isEdit ? "تعديل منتج" : "منتج جديد"}</b>
       <button class="btn ghost sm" type="button" id="mClose" aria-label="إغلاق">${ico("x", "sm")}</button></div>
     <form id="prodForm" novalidate>
+      <div class="field"><label for="pBarcode">الباركود</label>
+        <div class="pwrow">
+          <input id="pBarcode" dir="ltr" autocomplete="off" maxlength="40" value="${esc(editing?.barcode || "")}" placeholder="امسح أو اكتب الباركود (اختياري)">
+          <button type="button" class="btn soft sm" data-bcscan style="width:auto">${BC_BTN_OFF()}</button>
+        </div>
+        <div id="pReader" class="bc-reader" style="display:none;margin-top:10px"></div>
+        <div class="hint" id="pBcHint"></div></div>
       <div class="field">${imgPickerHtml("pImg", { label: "صورة المنتج", current: editing?.imgUrl || "" })}</div>
       <div class="field"><label for="pName">اسم المنتج</label>
         <input id="pName" maxlength="100" value="${esc(editing?.name || "")}" placeholder="مثال: بروتين واي، مياه"></div>
@@ -3214,26 +3522,41 @@ function openProductModal(editing, main) {
       <div class="field"><label for="pCost">سعر الشراء (التكلفة)</label>
         <input id="pCost" type="number" inputmode="decimal" min="0" step="any" dir="ltr" value="${esc(editing?.cost ?? "")}" placeholder="0">
         <div class="hint">لحساب أرباح الستور والكافتيريا.</div></div>
-      <details class="more"><summary>خيارات إضافية (القسم والكمية)</summary>
+      <details class="more" ${isEdit ? "" : "open"}><summary>خيارات إضافية (القسم والكمية)</summary>
         <div class="two" style="margin-top:10px">
           <div class="field"><label for="pCat">القسم</label>
             <select id="pCat"><option value="gym" ${editing?.category === "gym" ? "selected" : ""}>منتجات الجيم</option><option value="cafe" ${editing?.category === "cafe" ? "selected" : ""}>الكافتيريا</option></select></div>
           <div class="field"><label for="pStock">الكمية بالمخزون</label>
             <input id="pStock" type="number" inputmode="numeric" min="0" dir="ltr" value="${esc(editing?.stock ?? 100)}"></div>
         </div>
+        <div class="field"><label for="pMin">حد التنبيه عند انخفاض المخزون</label>
+          <input id="pMin" type="number" inputmode="numeric" min="0" dir="ltr" value="${esc(editing?.minStock ?? 5)}"></div>
       </details>
       <button class="btn" type="submit" id="pSave" style="margin-top:12px">${ico("check")} حفظ المنتج</button>
     </form>`);
   $("#mClose", ov).addEventListener("click", closeModal);
   const pick = wireImgPicker(ov, "pImg");
+  const bcIn = $("#pBarcode", ov), hint = $("#pBcHint", ov);
+  const checkDup = () => {
+    const c = bcIn.value.trim(), d = c && PRODUCTS.find(x => String(x.barcode || "") === c && x.id !== editing?.id);
+    hint.innerHTML = d ? `<span style="color:var(--danger)">هذا الباركود مسجل للمنتج: ${esc(d.name)}</span>` : "";
+    return d;
+  };
+  bcIn.addEventListener("input", checkDup);
+  bcIn.addEventListener("keydown", e => { if (e.key === "Enter") e.preventDefault(); });   // scanners send Enter: don't submit the form
+  const camBtn = $("[data-bcscan]", ov);
+  camBtn.addEventListener("click", () => startProductScan("pReader", code => { bcIn.value = code; Sound.ok(); checkDup(); stopProductScan(); }, camBtn));
+  checkDup();
 
   $("#prodForm", ov).addEventListener("submit", async ev => {
     ev.preventDefault();
-    const name = $("#pName").value.trim(), price = num($("#pPrice").value);
+    const name = $("#pName").value.trim(), price = num($("#pPrice").value), barcode = bcIn.value.trim();
     const category = $("#pCat").value, stock = Math.max(0, Math.round(num($("#pStock").value))), cost = Math.max(0, num($("#pCost").value) || 0);
+    const minStock = Math.max(0, Math.round(num($("#pMin").value) || 0));
     const cur = $("#pCur").value;
     if (!name) return toast("اكتب اسم المنتج.");
     if (price <= 0) return toast("اكتب سعرًا صحيحًا.");
+    const dup = checkDup(); if (dup) return toast(`هذا الباركود مسجل للمنتج: ${dup.name}`);
     const btn = $("#pSave"); btn.disabled = true;
     const label = btn.innerHTML;
     try {
@@ -3249,13 +3572,51 @@ function openProductModal(editing, main) {
         await setDoc(ref("meta", "public"), { currency: cur }, { merge: true });
         G.gym.currency = cur; CUR = cur;
       }
-      if (editing) await updateDoc(ref("products", editing.id), { name, category, imgUrl, price, cost, stock });
-      else await addDoc(col("products"), { name, category, imgUrl, price, cost, stock, createdAt: serverTimestamp() });
+      const data = { name, category, imgUrl, price, cost, stock, barcode, minStock };
+      if (isEdit) await updateDoc(ref("products", editing.id), data);
+      else await addDoc(col("products"), { ...data, createdAt: serverTimestamp() });
       await loadProducts();
       closeModal();
       toast("تم حفظ المنتج");
       screenStore(main);
     } catch (e) { btn.disabled = false; btn.innerHTML = label; toast(e.message || errText(e)); }
+  });
+}
+
+/* ---------- Restock: adds stock + logs a purchase expense + moving-average cost ---------- */
+function openRestockModal(p, main) {
+  const ov = openModal(`
+    <div class="modal-h"><b>توريد: ${esc(p.name)}</b>
+      <button class="btn ghost sm" type="button" id="mClose" aria-label="إغلاق">${ico("x", "sm")}</button></div>
+    <form id="rsForm" novalidate>
+      <div class="stat"><span>المخزون الحالي</span><b>${esc(p.stock ?? 0)}</b></div>
+      <div class="field" style="margin-top:10px"><label for="rsQty">الكمية الموردة</label>
+        <input id="rsQty" type="number" inputmode="numeric" min="1" dir="ltr" placeholder="0"></div>
+      <div class="field"><label for="rsCost">سعر شراء القطعة</label>
+        <input id="rsCost" type="number" inputmode="decimal" min="0" step="any" dir="ltr" value="${esc(p.cost ?? "")}" placeholder="0">
+        <div class="hint">يُسجَّل إجمالي التوريد كمصروف في المالية، ويُحسب متوسط سعر الشراء تلقائيًا.</div></div>
+      <button class="btn" type="submit" id="rsSave">${ico("check")} تأكيد التوريد</button>
+    </form>`);
+  $("#mClose", ov).addEventListener("click", closeModal);
+  $("#rsForm", ov).addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const q = Math.round(num($("#rsQty").value)), uc = Math.max(0, num($("#rsCost").value) || 0);
+    if (!(q > 0)) return toast("اكتب كمية صحيحة.");
+    const btn = $("#rsSave"); btn.disabled = true;
+    const os = Number(p.stock) || 0, oc = Number(p.cost) || 0;
+    const nc = uc > 0 ? (oc > 0 && os > 0 ? Math.round(((os * oc + q * uc) / (os + q)) * 100) / 100 : uc) : oc;
+    try {
+      const batch = writeBatch(db);
+      batch.update(ref("products", p.id), { stock: increment(q), cost: nc });
+      if (uc * q > 0) batch.set(doc(col("expenses")), {
+        title: `توريد: ${p.name} ×${q}`.slice(0, 110), amount: uc * q, date: todayStr(), type: "purchase",
+        productId: p.id, qty: q, unitCost: uc, ts: serverTimestamp(), by: G.uid
+      });
+      await batch.commit();
+      p.stock = os + q; p.cost = nc;
+      closeModal(); Sound.ok(); toast("تم التوريد");
+      screenStore(main);
+    } catch (e) { btn.disabled = false; toast(errText(e)); }
   });
 }
 
@@ -3361,7 +3722,7 @@ function wireReports(main) {
       const title = type === "year" ? `التقرير السنوي ${key}` : `التقرير الشهري ${key}`;
       const rows = [
         ["إيراد الاشتراكات", money(subRev)], ["إيراد الستور والكافتيريا", money(storeRev)], ["إجمالي الإيرادات", money(rev)],
-        ["الرواتب المصروفة", money(sal)], ["مصروفات أخرى", money(otherEx)], ["إجمالي المصروفات", money(ex)],
+        ["الرواتب المصروفة", money(sal)], ["مصروفات أخرى (تشمل توريد المخزون)", money(otherEx)], ["إجمالي المصروفات", money(ex)],
         ["ربح منتجات الجيم", money(gymP)], ["ربح الكافتيريا", money(cafeP)],
         ["الصافي (الإيرادات − المصروفات)", money(net)],
         ["اشتراكات جديدة / مجددة", nSub === null ? "—" : String(nSub)], ["عدد مرات الحضور", nAtt === null ? "—" : String(nAtt)]
@@ -3445,6 +3806,9 @@ function renderMoney(main, tok, pay, exp) {
   </div>
   ${reportSectionHtml()}
   <h2>${ico("store")} أرباح الستور والكافتيريا (هذا الشهر)</h2><div class="panel" id="storeProfit" style="margin-bottom:14px"><p class="muted">جاري التحميل…</p></div>
+  <h2>${ico("trendingUp")} أكثر المنتجات مبيعًا (هذا الشهر)</h2><div class="panel" id="topProducts" style="margin-bottom:14px"><p class="muted">جاري التحميل…</p></div>
+  <h2>${ico("users")} المبيعات حسب الكاشير (هذا الشهر)</h2><div class="panel" id="byCashier" style="margin-bottom:14px"><p class="muted">جاري التحميل…</p></div>
+  ${inventoryHtml()}
   <h2>${ico("image")} إيصالات بانتظار المراجعة</h2><div class="rows" id="rcPending" style="margin-bottom:14px"></div>
   <div class="kpi-grid" style="margin-bottom:14px">
     <div class="kpi accent" data-k="rev"><div class="kl">${ico("trendingUp", "sm")} إجمالي الإيرادات</div><div class="kv">${money(rev)}</div></div>
@@ -3835,7 +4199,7 @@ async function startStaff(uid, profile, gym, gymId, support = false) {
     if (r === "owner" && !support) jobs.push(fast(() => getDoc(ref("meta", "private"))).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
     if (r === "owner" || r === "reception") jobs.push(loadMembers(), loadPlans(), loadProducts());
     if (r === "owner") jobs.push(loadEmployees());
-    if (r === "accountant") jobs.push(loadEmployees().catch(() => {}));
+    if (r === "accountant") { jobs.push(loadEmployees().catch(() => {})); jobs.push(loadProducts().catch(() => {})); }
     return withTimeout(Promise.all(jobs), 20000);
   };
   try { await mkJobs().catch(() => mkJobs()); }
@@ -3864,6 +4228,7 @@ async function startEmployee(uid, profile, gym) {
     <main class="wrap">
       <h2>${ico("mapPin")} بصمة الحضور والانصراف</h2>
       <div id="myPunch"></div>
+      <div id="mySalary"></div>
       ${pwPanelHtml()}
       ${prefsHtml()}
     </main>
@@ -3872,6 +4237,7 @@ async function startEmployee(uid, profile, gym) {
   wirePwForm();
   wirePrefs();
   renderPunchPanel($("#myPunch"), tok);
+  renderSalaryPanel($("#mySalary"), tok);
 }
 
 /* =====================================================================
@@ -4163,6 +4529,7 @@ Object.assign(I18N, {"سعر البيع": "Selling price", "سعر الشراء 
 I18N["المبلغ"] ??= "Amount"; I18N["تم الحفظ"] ??= "Saved"; I18N["اكتب مبلغًا صحيحًا."] ??= "Enter a valid amount.";
 I18N["لا توجد بيانات"] = "No data"; I18N["إضافة صورة"] = "Add photo"; I18N["تم حفظ الصورة"] = "Photo saved"; I18N["صباح الخير"] = "Good morning"; I18N["مساء الخير"] = "Good evening";
 const I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
+Object.assign(I18N, {"مرتبي": "My salary", "الراتب الأساسي": "Base salary", "حوافز": "Bonuses", "خصومات": "Deductions", "صافي الراتب": "Net salary", "تم الصرف": "Paid", "لم يُصرف بعد": "Not paid yet", "لم يحدد المدير راتبك بعد.": "The owner hasn't set your salary yet.", "سجل الشهور": "Months history", "إجمالي ما تم صرفه لك": "Total paid to you", "لا توجد شهور سابقة بعد.": "No previous months yet.", "الباركود": "Barcode", "كاميرا": "Camera", "إيقاف": "Stop", "الكل": "All", "الجيم": "Gym", "بحث باسم المنتج أو الباركود": "Search by product name or barcode", "امسح الباركود أو اكتبه ثم Enter": "Scan or type the barcode then Enter", "امسح باركود لعرض المنتج أو إضافته": "Scan a barcode to find or add a product", "منتج غير مسجل": "Product not registered", "امسح باركود أو اضغط على أي منتج لإضافته للسلة.": "Scan a barcode or tap any product to add it to the cart.", "توريد": "Restock", "تأكيد التوريد": "Confirm restock", "الكمية الموردة": "Quantity received", "سعر شراء القطعة": "Unit purchase price", "المخزون الحالي": "Current stock", "تم التوريد": "Restocked", "قارب على النفاد": "Low stock", "بدون باركود": "No barcode", "حد التنبيه عند انخفاض المخزون": "Low-stock alert level", "المخزون": "Inventory", "عدد المنتجات": "Number of products", "قيمة المخزون بسعر الشراء": "Stock value at cost", "قيمة المخزون بسعر البيع": "Stock value at selling price", "ربح متوقع من المخزون": "Expected profit from stock", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)", "المبيعات حسب الكاشير (هذا الشهر)": "Sales by cashier (this month)", "إرسال رابط تغيير كلمة المرور": "Send password reset link", "كلمة المرور الحالية": "Current password", "تم إرسال رابط تغيير كلمة المرور إلى الإيميل": "Password reset link sent to your e-mail", "إضافة منتج بهذا الباركود": "Add a product with this barcode"});
 let LANG = (() => { try { return localStorage.getItem("gp_lang") === "en" ? "en" : "ar"; } catch { return "ar"; } })();
 const _orig = new WeakMap();
 const trText = t => { let o = t; for (const k of I18N_KEYS) if (o.includes(k)) o = o.split(k).join(I18N[k]); return o.replace(_wre, (m, a, w) => a + I18N_WORD[w]).replace(/،/g, ","); };
@@ -4189,13 +4556,13 @@ function applyLang() {
   document.documentElement.dir = en ? "ltr" : "rtl";
   langObs.disconnect();
   if (en) { trNode(document.body); langObs.observe(document.body, { childList: true, subtree: true, characterData: true }); }
-  else { /* back to Arabic: re-render the current screen from source */ if (typeof G !== "undefined" && G) renderOwner(); else if (!auth.currentUser) viewLogin(); }
+  else { /* back to Arabic: re-render the current screen from source */ if (typeof G !== "undefined" && G) rerender(); else if (!auth.currentUser) viewLogin(); }
 }
 document.addEventListener("click", ev => {
   if (!ev.target.closest("[data-lang-toggle]")) return;
   LANG = LANG === "en" ? "ar" : "en";
   try { localStorage.setItem("gp_lang", LANG); } catch {}
-  if (LANG === "ar") location.reload(); else { applyLang(); if (typeof G !== "undefined" && G) renderOwner(); document.querySelectorAll(".lang-mini").forEach(b => { b.textContent = "ع"; }); }
+  if (LANG === "ar") location.reload(); else { applyLang(); if (typeof G !== "undefined" && G) rerender(); document.querySelectorAll(".lang-mini").forEach(b => { b.textContent = "ع"; }); }
 });
 document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-lang-set]"); if (!b) return;
