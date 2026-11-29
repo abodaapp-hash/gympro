@@ -357,6 +357,9 @@
   .sup-mini { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 36px; border-radius: 10px; background: #25D366; color: #fff; font-weight: 700; font-size: 12.5px; text-decoration: none; white-space: nowrap; }
   .sup-mini .ico { width: 18px; height: 18px; }
   .sup-mini span { display: none; }
+  .pm-opt { display:flex !important; flex-direction:row; align-items:center; justify-content:space-between; gap:12px; width:100%; margin:8px 0; padding:10px 14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); font-weight:600; cursor:pointer; white-space:nowrap; }
+  .pm-opt span { flex:1; min-width:0; text-align:start; }
+  .pm-opt input[type=checkbox] { -webkit-appearance:checkbox; appearance:auto; flex:none; width:24px !important; height:24px !important; min-height:0 !important; padding:0 !important; margin:0; accent-color:#F97316; cursor:pointer; }
   .lang-pair { display:flex; gap:8px; justify-content:flex-end; margin-bottom:12px; direction:ltr; }
   .lang-pair button { min-width:42px; min-height:42px; border-radius:12px; border:2px solid #F97316; background:var(--surface,#fff); color:#F97316; font-weight:800; font-size:18px; cursor:pointer; font-family:inherit; }
   .lang-pair button.on { background:#F97316; color:#fff; }
@@ -1579,7 +1582,7 @@ async function renderMemberPortal(ctx) {
 
     <main class="wrap">
       <div class="panel" style="background:var(--brand-soft);border-color:var(--brand-border);margin-bottom:12px">
-        <div style="font-size:19px;font-weight:800;color:var(--brand-ink)">${greet()} ${esc(member.name)} 👋</div>
+        <div style="font-size:19px;font-weight:800;color:var(--ink)">${greet()} ${esc(member.name)} 👋</div>
         <div class="meta" style="margin-top:4px">أهلًا بك في ${esc(pub.name || "الجيم")}، نتمنى لك تمرينًا رائعًا.</div>
       </div>
       <div class="seg">
@@ -3689,7 +3692,7 @@ function screenSettings(main, tok) {
       <div class="field"><label for="cfgOrange">أورانج كاش</label><input id="cfgOrange" dir="ltr" maxlength="60" value="${esc(G.gym.orangeCash || "")}" placeholder="012xxxxxxxx"></div>
     </div>
     <div class="field"><label for="cfgBank">بيانات التحويل البنكي (اسم البنك، رقم الحساب / IBAN)</label><textarea id="cfgBank" dir="ltr" rows="3" maxlength="300">${esc(G.gym.bank || "")}</textarea></div>
-    <div class="field"><label>طرق الدفع الظاهرة للأعضاء</label>${[["instapay","إنستا باي (InstaPay)"],["vodafone","فودافون كاش"],["orange","أورانج كاش"],["bank","تحويل بنكي"]].map(([k, n]) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" id="cfgShow_${k}" ${(G.gym.payShow || {})[k] !== false ? "checked" : ""}> ${n}</label>`).join("")}</div>
+    <div class="field"><label>طرق الدفع الظاهرة للأعضاء</label>${[["instapay","إنستا باي (InstaPay)"],["vodafone","فودافون كاش"],["orange","أورانج كاش"],["bank","تحويل بنكي"]].map(([k, n]) => `<label class="pm-opt"><span>${n}</span><input type="checkbox" id="cfgShow_${k}" ${(G.gym.payShow || {})[k] !== false ? "checked" : ""}></label>`).join("")}</div>
     <button class="btn" type="submit" id="saveCfgBtn">${ico("check")} حفظ إعدادات الجيم</button>
   </form>
 
