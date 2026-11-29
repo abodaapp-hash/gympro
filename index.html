@@ -160,6 +160,16 @@
   @media (min-width: 640px) { .grid2 { grid-template-columns: 1fr 1fr; } }
   .two { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
 
+  .kpi[data-k] { cursor: pointer; }
+  .rc-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; flex: none; }
+  .punch-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .punch-grid > div { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; }
+  .punch-grid .pin b { color: #15803D; } .punch-grid .pout b { color: #C2410C; }
+  .emp-search { margin: 0 0 10px; } .emp-search input { width: 100%; }
+  .av-wrap { position: relative; display: inline-block; cursor: pointer; flex: none; }
+  .av-wrap .av-plus { position: absolute; bottom: -2px; inset-inline-end: -2px; width: 20px; height: 20px; border-radius: 50%; background: #F97316; color: #fff; font-weight: 800; font-size: 15px; line-height: 18px; text-align: center; border: 2px solid var(--surface); }
+  .av-wrap.busy { opacity: .5; pointer-events: none; }
+  .mrow > .av-wrap { align-self: center; margin-inline-end: 8px; }
   .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .kpi {
     background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
@@ -347,7 +357,7 @@
   .sup-mini { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 36px; border-radius: 10px; background: #25D366; color: #fff; font-weight: 700; font-size: 12.5px; text-decoration: none; white-space: nowrap; }
   .sup-mini .ico { width: 18px; height: 18px; }
   .sup-mini span { display: none; }
-  .lang-mini { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; border-radius:10px; border:0; background:#374151; color:#fff; font-weight:800; font-size:16px; cursor:pointer; }
+  .lang-mini { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; border-radius:10px; border:0; background:#F97316; color:#fff; order:-1; flex:none; font-weight:800; font-size:16px; cursor:pointer; }
   @media (min-width: 480px) { .sup-mini span { display: inline; } }
   .btn.support-btn { background: #25D366; color: #fff; box-shadow: none; }
   .btn.support-btn:hover:not([disabled]) { background: #1EBE5A; }
@@ -878,6 +888,21 @@ function openModal(html) {
   return ov;
 }
 
+function showKpi(d) {
+  const rows = (d.rows || []).slice(0, 150);
+  const ov = openModal(`<div class="modal-h"><b>${esc(d.title)}</b><button class="btn ghost sm" type="button" id="kClose" aria-label="إغلاق">${ico("x", "sm")}</button></div>
+    <div class="rows">${rows.length ? rows.map(r => `<div class="stat"${r.id ? ` data-mid="${esc(r.id)}" style="cursor:pointer"` : ""}><span>${esc(r.a)}</span><b>${esc(r.b)}</b></div>`).join("") : `<div class="empty">لا توجد بيانات</div>`}</div>`);
+  $("#kClose", ov).addEventListener("click", closeModal);
+  $$("[data-mid]", ov).forEach(x => x.addEventListener("click", () => { closeModal(); nav(null, { type: "member", id: x.dataset.mid }); }));
+}
+function bindKpis(main, map) {
+  main._kpiMap = map;
+  if (main._kpiBound) return;
+  main._kpiBound = true;
+  main.addEventListener("click", e => { const el = e.target.closest(".kpi[data-k]"); const d = el && main._kpiMap[el.dataset.k]; if (d) showKpi(d); });
+}
+const pName = p => p.memberName || p.title || p.name || p.note || "—";
+
 /* ---------- Member photos (small thumbnails, loaded on demand) ---------- */
 const PHOTOS = new Map();
 async function getMemberPhoto(id) {
@@ -895,6 +920,98 @@ async function saveMemberPhoto(id, file) {
   await setDoc(ref("photos", id), { data, ts: serverTimestamp(), by: G.uid });
   PHOTOS.set(id, data);
 }
+/* ---------- Payment receipts (member uploads, accountant reviews) ---------- */
+const RC_LABEL = { pending: "بانتظار المراجعة", approved: "تم التأكيد", rejected: "مرفوض" };
+const RC_TAG = { pending: "soon", approved: "active", rejected: "suspended" };
+function receiptRowHtml(r, canReview) {
+  return `<div class="row" data-rid="${esc(r.id)}"><div style="display:flex;gap:10px;align-items:center">
+    <img class="rc-thumb" src="${esc(r.data)}" alt="" data-rview="${esc(r.id)}">
+    <div style="min-width:0;flex:1"><div class="name">${r.amount ? esc(money(r.amount)) : "—"} <span class="tag ${RC_TAG[r.status] || "soon"}">${RC_LABEL[r.status] || RC_LABEL.pending}</span></div>
+    <div class="meta">${r.memberName ? esc(r.memberName) + " · " : ""}${esc(fmtDateTime(toDate(r.ts)))}</div></div></div>
+    ${canReview && (r.status || "pending") === "pending" ? `<div class="acts"><button class="btn sm" data-rok="${esc(r.id)}">تأكيد</button><button class="btn danger sm" data-rno="${esc(r.id)}">رفض</button></div>` : ""}</div>`;
+}
+function wireReceiptView(scope, list) {
+  scope.querySelectorAll("[data-rview]").forEach(img => img.addEventListener("click", () => {
+    const r = list.find(x => x.id === img.dataset.rview); if (!r) return;
+    const ov = openModal(`<div class="modal-h"><b>إيصال الدفع</b><button class="btn ghost sm" type="button" id="rClose" aria-label="إغلاق">${ico("x", "sm")}</button></div><img src="${esc(r.data)}" style="width:100%;border-radius:12px" alt="">`);
+    $("#rClose", ov).addEventListener("click", closeModal);
+  }));
+}
+const receiptList = sn => sn.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => safeImg(r.data)).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
+async function loadStoreProfit(box) {
+  if (!box) return;
+  try {
+    const sn = await getDocs(query(col("store_sales"), where("date", ">=", monthStart()), where("date", "<=", monthEnd())));
+    const agg = { gym: { rev: 0, cost: 0, miss: 0 }, cafe: { rev: 0, cost: 0, miss: 0 } };
+    sn.docs.forEach(d => (d.data().items || []).forEach(it => {
+      const g = agg[it.category === "cafe" ? "cafe" : "gym"], q = Number(it.qty) || 0, rev = (Number(it.price) || 0) * q;
+      g.rev += rev;
+      if (it.hasCost) g.cost += (Number(it.cost) || 0) * q; else g.miss += rev;
+    }));
+    const prof = g => g.rev - g.miss - g.cost;
+    const row = (label, g) => `<div class="stat"><span>${label}</span><b>${money(prof(g))}</b></div><div class="meta" style="margin-bottom:8px">مبيعات ${money(g.rev)} · تكلفة ${money(g.cost)}${g.miss ? ` · بدون سعر شراء: ${money(g.miss)}` : ""}</div>`;
+    box.innerHTML = row("منتجات الجيم", agg.gym) + row("الكافتيريا", agg.cafe) + `<div class="stat big"><span>إجمالي الربح</span><b>${money(prof(agg.gym) + prof(agg.cafe))}</b></div>`;
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
+}
+async function loadStaffReceipts(box, q) {
+  if (!box) return;
+  box.innerHTML = `<div class="empty">جاري التحميل…</div>`;
+  try {
+    const list = receiptList(await getDocs(q));
+    const canReview = isOwner() || G.profile.role === "accountant";
+    box.innerHTML = list.length ? list.map(r => receiptRowHtml(r, canReview)).join("") : `<div class="empty">لا توجد إيصالات.</div>`;
+    wireReceiptView(box, list);
+    box.querySelectorAll("[data-rok],[data-rno]").forEach(b => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await updateDoc(ref("receipts", b.dataset.rok || b.dataset.rno), { status: b.dataset.rok ? "approved" : "rejected", reviewedBy: G.uid, reviewedAt: serverTimestamp() });
+        loadStaffReceipts(box, q);
+      } catch (e) { b.disabled = false; toast(errText(e)); }
+    }));
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
+}
+async function wireMemberReceipts(gid, member) {
+  const box = $("#rcMine"); if (!box) return;
+  const load = async () => {
+    try {
+      const list = receiptList(await getDocs(query(collection(db, "gyms", gid, "receipts"), where("memberId", "==", member.id))));
+      box.innerHTML = list.length ? list.map(r => receiptRowHtml(r, false)).join("") : `<div class="empty">لا توجد إيصالات بعد.</div>`;
+      wireReceiptView(box, list);
+    } catch (e) { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
+  };
+  $("#rcSend").addEventListener("click", async () => {
+    const f = $("#rcFile").files[0];
+    if (!f) return toast("اختر صورة الإيصال أولًا.");
+    const btn = $("#rcSend"); btn.disabled = true;
+    try {
+      const data = await blobToDataUrl(await compressImage(f, { max: 900, q: 0.7 }));
+      await addDoc(collection(db, "gyms", gid, "receipts"), { memberId: member.id, memberName: member.name || "", data, amount: num($("#rcAmt").value) || 0, status: "pending", ts: serverTimestamp(), by: auth.currentUser.uid });
+      $("#rcFile").value = ""; $("#rcAmt").value = "";
+      toast("تم إرسال الإيصال للمراجعة");
+      await load();
+    } catch (e) { toast(errText(e)); }
+    btn.disabled = false;
+  });
+  load();
+}
+const avatarEditHtml = (m, data, cls = "", extra = "") => `<label class="av-wrap" data-id="${esc(m.id)}" data-name="${esc(m.name || "")}" data-cls="${esc(cls)}" ${extra} title="إضافة صورة"><input type="file" accept="image/*" hidden data-avpick>${avatarHtml(m.name, data, cls)}<span class="av-plus">+</span></label>`;
+document.addEventListener("change", async ev => {
+  const inp = ev.target.closest && ev.target.closest("input[data-avpick]");
+  if (!inp || !inp.files[0]) return;
+  const wrap = inp.closest(".av-wrap"), file = inp.files[0], id = wrap.dataset.id;
+  wrap.classList.add("busy");
+  try {
+    let data;
+    if (wrap.dataset.gid) { // the member adds their own photo
+      data = await blobToDataUrl(await compressImage(file, { max: 220, q: 0.72 }));
+      await setDoc(doc(db, "gyms", wrap.dataset.gid, "photos", id), { data, ts: serverTimestamp(), by: auth.currentUser.uid });
+      PHOTOS.set(id, data);
+    } else { await saveMemberPhoto(id, file); data = PHOTOS.get(id); }
+    document.querySelectorAll(`.av-wrap[data-id="${CSS.escape(id)}"]`).forEach(w => { const a = w.querySelector(".avatar"); if (a) a.outerHTML = avatarHtml(w.dataset.name, data, w.dataset.cls); });
+    toast("تم حفظ الصورة");
+  } catch (e) { toast(errText(e)); }
+  wrap.classList.remove("busy"); inp.value = "";
+});
 const avatarHtml = (name, data, cls = "") => safeImg(data)
   ? `<img class="avatar ${cls}" src="${esc(data)}" alt="" decoding="async">`
   : `<div class="avatar ${cls}">${esc(String(name || "?").trim().charAt(0) || "?")}</div>`;
@@ -1433,6 +1550,9 @@ async function renderMemberPortal(ctx) {
   const instapay = String(pub.instapay || "").trim();
   const vodafone = String(pub.vodafoneCash || "").trim();
   const orange = String(pub.orangeCash || "").trim();
+  const bank = String(pub.bank || "").trim();
+  const ps = pub.payShow || {}, sh = k => ps[k] !== false;
+  const pm = (k, label, val, cls, txt, mk, none) => !sh(k) ? "" : `<div class="field" style="margin-top:14px"><label>${label}</label>${val ? `<div class="meta" style="margin-bottom:8px;white-space:pre-wrap"><b>${esc(val)}</b></div>${mk ? `<a class="btn ${cls}" target="_blank" rel="noopener noreferrer" href="${esc(payLink(val, mk))}">${txt}</a>` : ""}` : `<p class="hint">${none}</p>`}</div>`;
 
   root.innerHTML = `
   <div class="shell">
@@ -1457,7 +1577,7 @@ async function renderMemberPortal(ctx) {
 
       ${tab === "card" ? `
         <div class="panel">
-          <div style="display:flex;justify-content:center;margin-bottom:10px">${avatarHtml(member.name, photo, "lg")}</div>
+          <div style="display:flex;justify-content:center;margin-bottom:10px">${avatarEditHtml(member, PHOTOS.get(member.id) || photo, "lg", `data-gid="${esc(gymId)}"`)}</div>
           <div class="top" style="margin-bottom:10px">
             <div class="who"><h1 style="font-size:18px">${greet()} ${esc(member.name)}</h1><div class="sub">الباقة: ${esc(member.planName || "—")}</div></div>
             <span class="tag ${st.key}">${st.label}</span>
@@ -1509,25 +1629,19 @@ async function renderMemberPortal(ctx) {
         <h2>${ico("creditCard")} طرق الدفع المتاحة</h2>
         <div class="panel">
           <div class="stat"><span>المستحق عليك حاليًا</span><b class="${Number(member.balance) > 0 ? "due" : ""}">${money(member.balance)}</b></div>
-          <div class="field" style="margin-top:14px">
-            <label>إنستا باي (InstaPay)</label>
-            ${instapay ? `<div class="meta" style="margin-bottom:8px">البيانات: <b>${esc(instapay)}</b></div>
-              <a class="btn" target="_blank" rel="noopener noreferrer" href="${esc(payLink(instapay, v => `https://ipn.eg/${encodeURIComponent(v)}`))}">${ico("creditCard")} فتح إنستا باي</a>`
-              : `<p class="hint">لم يضف الجيم بيانات إنستا باي بعد.</p>`}
-          </div>
-          <div class="field" style="margin-top:14px">
-            <label>فودافون كاش</label>
-            ${vodafone ? `<div class="meta" style="margin-bottom:8px">الرقم: <b>${esc(vodafone)}</b></div>
-              <a class="btn soft" target="_blank" rel="noopener noreferrer" href="${esc(payLink(vodafone, v => `https://wa.me/${waPhone(v)}`))}">${ico("phone")} تواصل للدفع</a>`
-              : `<p class="hint">لم يضف الجيم رقم فودافون كاش بعد.</p>`}
-          </div>
-          <div class="field" style="margin-top:14px">
-            <label>أورانج كاش</label>
-            ${orange ? `<div class="meta" style="margin-bottom:8px">الرقم: <b>${esc(orange)}</b></div>
-              <a class="btn ghost" target="_blank" rel="noopener noreferrer" href="${esc(payLink(orange, v => `https://wa.me/${waPhone(v)}`))}">${ico("phone")} تواصل للدفع</a>`
-              : `<p class="hint">لم يضف الجيم رقم أورانج كاش بعد.</p>`}
-          </div>
+          ${pm("instapay", "إنستا باي (InstaPay)", instapay, "", `${ico("creditCard")} فتح إنستا باي`, v => `https://ipn.eg/${encodeURIComponent(v)}`, "لم يضف الجيم بيانات إنستا باي بعد.")}
+          ${pm("vodafone", "فودافون كاش", vodafone, "soft", `${ico("phone")} تواصل للدفع`, v => `https://wa.me/${waPhone(v)}`, "لم يضف الجيم رقم فودافون كاش بعد.")}
+          ${pm("orange", "أورانج كاش", orange, "ghost", `${ico("phone")} تواصل للدفع`, v => `https://wa.me/${waPhone(v)}`, "لم يضف الجيم رقم أورانج كاش بعد.")}
+          ${pm("bank", "تحويل بنكي", bank, "", "", null, "لم يضف الجيم تفاصيل التحويل البنكي بعد.")}
         </div>
+        <h2>${ico("image")} رفع إيصال الدفع</h2>
+        <div class="panel">
+          <div class="field"><label for="rcFile">صورة الإيصال</label><input id="rcFile" type="file" accept="image/*"></div>
+          <div class="field"><label for="rcAmt">المبلغ المدفوع (اختياري)</label><input id="rcAmt" type="number" inputmode="decimal" dir="ltr"></div>
+          <button class="btn" type="button" id="rcSend">${ico("check")} إرسال للمحاسب</button>
+        </div>
+        <h2>${ico("clock")} إيصالاتي</h2>
+        <div class="rows" id="rcMine"><div class="empty">جاري التحميل…</div></div>
       ` : ""}
 
       ${tab === "acct" ? `${pwPanelHtml()}${prefsHtml()}<div style="margin-top:14px">${supportBtnHtml(false)}</div>` : ""}
@@ -1538,6 +1652,7 @@ async function renderMemberPortal(ctx) {
   $$("[data-mpt]").forEach(b => b.addEventListener("click", () => renderMemberPortal({ ...ctx, tab: b.dataset.mpt })));
   wirePwForm();
   wirePrefs();
+  if (tab === "pay") wireMemberReceipts(gymId, member);
 }
 
 /* =====================================================================
@@ -1663,6 +1778,7 @@ function memberRowHtml(m, opts = {}) {
     ? `<a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(m.phone, reminderText(m)))}">${ico("whatsapp", "sm")} واتساب</a>` : "";
   return `
   <div class="mrow" data-id="${esc(m.id)}">
+    ${avatarEditHtml(m, PHOTOS.get(m.id))}
     <button class="mmain" data-open="${esc(m.id)}">
       <div class="name">${esc(m.name)} <span class="tag ${st.key}">${st.label}</span></div>
       <div class="meta">كود ${esc(m.code)} · ${esc(sessionsText(m))} · ${esc(fmtLeftText(st))}${due}</div>
@@ -1812,14 +1928,21 @@ function renderHome(main, tok, att, pay, exp) {
   const expired = states.filter(x => x.st.key === "expired").length;
   const soon = states.filter(x => x.st.key === "soon").sort((a, b) => a.st.left - b.st.left).map(x => x.m);
   const owing = MEMBERS.filter(m => Number(m.balance) > 0).sort((a, b) => b.balance - a.balance);
+  const mrow = x => ({ a: x.m.name, b: x.m.planName || "—", id: x.m.id });
+  bindKpis(main, {
+    rev: { title: "إيراد اليوم", rows: payments.filter(p => p.date === t).map(p => ({ a: pName(p), b: money(p.amount) })) },
+    att: { title: "حضور اليوم", rows: att.docs.map(d => d.data()).map(a => ({ a: a.memberName || a.name || (MEMBERS.find(m => m.id === a.memberId) || {}).name || "—", b: a.time || a.date || "" })) },
+    active: { title: "اشتراك ساري", rows: states.filter(x => x.st.key === "active" || x.st.key === "soon").map(mrow) },
+    expired: { title: "منتهي", rows: states.filter(x => x.st.key === "expired").map(mrow) }
+  });
 
   main.innerHTML = `
   <h2>${ico("trendingUp")} ملخص اليوم</h2>
   <div class="kpi-grid four">
-    <div class="kpi accent"><div class="kl">${ico("wallet", "sm")} إيراد اليوم</div><div class="kv">${money(todayRev)}</div></div>
-    <div class="kpi"><div class="kl">${ico("qr", "sm")} حضور اليوم</div><div class="kv">${att.size}</div></div>
-    <div class="kpi"><div class="kl">${ico("checkCircle", "sm")} اشتراك ساري</div><div class="kv">${active}</div></div>
-    <div class="kpi"><div class="kl">${ico("xCircle", "sm")} منتهي</div><div class="kv">${expired}</div></div>
+    <div class="kpi accent" data-k="rev"><div class="kl">${ico("wallet", "sm")} إيراد اليوم</div><div class="kv">${money(todayRev)}</div></div>
+    <div class="kpi" data-k="att"><div class="kl">${ico("qr", "sm")} حضور اليوم</div><div class="kv">${att.size}</div></div>
+    <div class="kpi" data-k="active"><div class="kl">${ico("checkCircle", "sm")} اشتراك ساري</div><div class="kv">${active}</div></div>
+    <div class="kpi" data-k="expired"><div class="kl">${ico("xCircle", "sm")} منتهي</div><div class="kv">${expired}</div></div>
   </div>
 
   <h2>${ico("chart")} هذا الشهر · إجمالي الأعضاء ${MEMBERS.length}</h2>
@@ -2071,7 +2194,7 @@ async function subMember(main, tok) {
 
   main.innerHTML = `
   <button class="btn ghost back" id="back">${ico("arrowRight", "sm")} رجوع</button>
-  <div class="top"><div style="display:flex;align-items:center;gap:12px;min-width:0"><div id="mAvatar">${avatarHtml(m.name, PHOTOS.get(m.id), "lg")}</div><div class="who">
+  <div class="top"><div style="display:flex;align-items:center;gap:12px;min-width:0"><div id="mAvatar">${avatarEditHtml(m, PHOTOS.get(m.id), "lg")}</div><div class="who">
     <h1>${esc(m.name)}</h1>
     <div class="sub">كود ${esc(m.code)}${m.phone ? " · " + esc(m.phone) : ""}</div>
   </div></div><span class="tag ${st.key}">${st.label}</span></div>
@@ -2101,13 +2224,15 @@ async function subMember(main, tok) {
   ${G.support ? supportToolsHtml(m) : ""}
   <h2>${ico("refresh")} سجل الاشتراكات</h2>
   <div class="rows" id="subHist"><div class="empty">جاري التحميل…</div></div>
-  ${isOwner() ? `<h2>${ico("wallet")} سجل الدفعات</h2><div class="rows" id="payHist"><div class="empty">جاري التحميل…</div></div>` : ""}`;
+  ${isOwner() ? `<h2>${ico("wallet")} سجل الدفعات</h2><div class="rows" id="payHist"><div class="empty">جاري التحميل…</div></div>` : ""}
+  <h2>${ico("image")} إيصالات الدفع</h2><div class="rows" id="rcStaff"></div>`;
 
   wireCred(main, cred);
+  loadStaffReceipts($("#rcStaff"), query(col("receipts"), where("memberId", "==", m.id)));
   $("#back").addEventListener("click", () => nav("members", null));
   $("#renew").addEventListener("click", () => nav(null, { type: "renew", id: m.id }));
   if (G.support) wireSupportTools(main, m);
-  if (!PHOTOS.get(m.id)) getMemberPhoto(m.id).then(d => { const a = $("#mAvatar"); if (d && a) a.innerHTML = avatarHtml(m.name, d, "lg"); });
+  if (!PHOTOS.get(m.id)) getMemberPhoto(m.id).then(d => { const a = $("#mAvatar"); const av = a && a.querySelector(".avatar"); if (d && av) av.outerHTML = avatarHtml(m.name, d, "lg"); });
   $("#cardBtn").addEventListener("click", () => nav(null, { type: "card", id: m.id }));
   $("#editBtn").addEventListener("click", () => nav(null, { type: "edit", id: m.id }));
 
@@ -2616,19 +2741,31 @@ async function createEmployee({ name, jobKey, jobCustom, email, password }) {
   return { uid, jobLabel };
 }
 
+function filterEmp() {
+  const q = (document.getElementById("empSearch")?.value || "").trim().toLowerCase();
+  document.querySelectorAll("[data-q]").forEach(r => { r.style.display = !q || r.dataset.q.includes(q) ? "" : "none"; });
+}
 async function loadPunchLog(box, dateStr, tok) {
   box.innerHTML = `<div class="empty">جاري التحميل…</div>`;
   try {
     const snap = await getDocs(query(col("staff_attendance"), where("date", "==", dateStr)));
     if (tok !== RT) return;
-    const rows = snap.docs.map(d => d.data()).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
-    box.innerHTML = rows.length ? rows.map(r => `
-      <div class="row">
-        <div class="name">${esc(r.employeeName)}
-          <span class="tag cat">${esc(r.jobLabel || r.jobTitle || "")}</span>
-          <span class="tag ${r.type === "in" ? "active" : "soon"}">${r.type === "in" ? "حضور" : "انصراف"}</span></div>
-        <div class="meta">${esc(fmtDateTime(toDate(r.ts)))}${r.distanceMeters != null ? ` · ${esc(r.distanceMeters)} متر من الجيم` : ""}</div>
-      </div>`).join("") : `<div class="empty">لا توجد بصمات في هذا اليوم.</div>`;
+    const rows = snap.docs.map(d => d.data()).sort((a, b) => (toDate(a.ts)?.getTime() || 0) - (toDate(b.ts)?.getTime() || 0));
+    const tm = r => r ? (toDate(r.ts) || new Date()).toLocaleTimeString(LANG === "en" ? "en-GB" : "ar-EG-u-nu-latn", { hour: "2-digit", minute: "2-digit" }) : "—";
+    const groups = new Map();
+    EMPLOYEES.forEach(e => groups.set(e.id, { name: e.name, job: e.jobLabel || e.jobTitle || "", punches: [] }));
+    rows.forEach(r => { const k = r.employeeId || r.employeeName; if (!groups.has(k)) groups.set(k, { name: r.employeeName, job: r.jobLabel || r.jobTitle || "", punches: [] }); groups.get(k).punches.push(r); });
+    box.innerHTML = [...groups.values()].map(g => {
+      const ins = g.punches.filter(p => p.type === "in"), outs = g.punches.filter(p => p.type !== "in");
+      const last = g.punches[g.punches.length - 1];
+      const dist = last && last.distanceMeters != null ? ` · ${esc(last.distanceMeters)} متر من الجيم` : "";
+      return `<div class="row" data-q="${esc(((g.name || "") + " " + g.job).toLowerCase())}">
+        <div class="name">${esc(g.name)} <span class="tag cat">${esc(g.job)}</span></div>
+        <div class="punch-grid"><div class="pin"><span>حضور</span><b>${tm(ins[0])}</b></div><div class="pout"><span>انصراف</span><b>${tm(outs[outs.length - 1])}</b></div></div>
+        ${g.punches.length ? `<div class="meta">عدد البصمات: ${g.punches.length}${dist}</div>` : `<div class="meta">لم يسجل في هذا اليوم</div>`}
+      </div>`;
+    }).join("") || `<div class="empty">لا توجد بصمات في هذا اليوم.</div>`;
+    filterEmp();
   } catch (e) {
     if (tok === RT) box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`;
   }
@@ -2651,6 +2788,12 @@ async function screenStaff(main, tok) {
     <div class="panel">
       <div style="font-weight:700;font-size:14px">موقع الجيم الجغرافي</div>
       <div class="hint">للتحقق من وجود الموظف داخل نطاق الجيم عند البصمة. ${hasLoc ? "" : "لم يُحدد الموقع بعد."}</div>
+      ${hasLoc ? `<div id="locSummary" style="margin-top:10px">
+        <div class="stat"><span>الإحداثيات</span><b class="mono" dir="ltr">${esc(gymLat.toFixed(6))}, ${esc(gymLng.toFixed(6))}</b></div>
+        <div class="stat"><span>النطاق المسموح (متر)</span><b>${esc(Number(G.gym.gpsRadius) || 250)}</b></div>
+        <div class="acts" style="margin-top:10px"><a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps?q=${esc(gymLat)},${esc(gymLng)}">${ico("mapPin", "sm")} عرض على الخريطة</a><button class="btn soft sm" type="button" id="editLocBtn">${ico("edit", "sm")} تعديل</button></div>
+      </div>` : ""}
+      <div id="locEdit" style="${hasLoc ? "display:none" : ""}">
       <div class="two" style="margin-top:10px">
         <div class="field"><label for="gLat">خط العرض</label><input id="gLat" dir="ltr" value="${esc(G.gym.lat ?? "")}" placeholder="30.0444"></div>
         <div class="field"><label for="gLng">خط الطول</label><input id="gLng" dir="ltr" value="${esc(G.gym.lng ?? "")}" placeholder="31.2357"></div>
@@ -2660,6 +2803,7 @@ async function screenStaff(main, tok) {
         <div class="field" style="display:flex;align-items:flex-end"><button class="btn soft" type="button" id="useCurLocBtn">${ico("mapPin", "sm")} موقعي الحالي</button></div>
       </div>
       <button class="btn" type="button" id="saveLocBtn">${ico("check")} حفظ موقع الجيم</button>
+      </div>
     </div>
 
     <form class="panel" id="empForm" novalidate>
@@ -2677,6 +2821,7 @@ async function screenStaff(main, tok) {
     </form>
   </div>
 
+  <div class="toolbar emp-search"><input id="empSearch" type="search" autocomplete="off" placeholder="ابحث عن موظف بالاسم أو الوظيفة أو الإيميل…"></div>
   <h2>${ico("users")} الموظفون (${EMPLOYEES.length}) · حاضرون الآن: ${present}</h2>
   <div class="rows" id="empList">
     ${EMPLOYEES.length ? EMPLOYEES.map(e => {
@@ -2684,7 +2829,7 @@ async function screenStaff(main, tok) {
       const todayOut = e.lastDate === todayStr() && e.status === "out";
       const act = e.active !== false;
       return `
-      <div class="row" data-eid="${esc(e.id)}">
+      <div class="row" data-eid="${esc(e.id)}" data-q="${esc(((e.name || "") + " " + (e.jobLabel || e.jobTitle || "") + " " + (e.email || "")).toLowerCase())}">
         <div class="name">${esc(e.name)} <span class="tag cat">${esc(e.jobLabel || e.jobTitle || "")}</span>
           <span class="tag ${act ? "active" : "suspended"}">${act ? "حساب نشط" : "حساب موقوف"}</span>
           <span class="tag ${todayIn ? "active" : (todayOut ? "soon" : "none")}">${todayIn ? "حاضر الآن" : (todayOut ? "انصرف اليوم" : "لم يسجل اليوم")}</span></div>
@@ -2702,6 +2847,7 @@ async function screenStaff(main, tok) {
   <div class="toolbar"><input id="punchDate" type="date" dir="ltr" value="${todayStr()}"></div>
   <div class="rows" id="punchList"></div>`;
 
+  $("#empSearch").addEventListener("input", filterEmp);
   wireCred(main, cred);
   wireGen("#ePass", "#eGen", main);
   if (!G.support) renderPunchPanel($("#myPunch", main), tok);
@@ -2710,6 +2856,7 @@ async function screenStaff(main, tok) {
 
   $("#eJob").addEventListener("change", e => { $("#eJobCustomBox").style.display = e.target.value === "other" ? "block" : "none"; });
 
+  $("#editLocBtn")?.addEventListener("click", () => { $("#locSummary").style.display = "none"; $("#locEdit").style.display = ""; });
   $("#useCurLocBtn").addEventListener("click", async () => {
     try {
       const loc = await getCurrentGps();
@@ -2947,7 +3094,7 @@ function screenStore(main) {
       if (!p) return;
       const ex = S.cart.find(c => c.id === p.id);
       if (ex) { if (ex.qty >= Number(p.stock)) return toast("لا توجد كمية إضافية في المخزون."); ex.qty++; }
-      else S.cart.push({ id: p.id, name: p.name, price: Number(p.price), qty: 1, category: p.category });
+      else S.cart.push({ id: p.id, name: p.name, price: Number(p.price), qty: 1, category: p.category, cost: Number(p.cost) || 0, hasCost: Number(p.cost) > 0 });
       screenStore(main);
     }));
     $$("[data-inc]", body).forEach(b => b.addEventListener("click", () => {
@@ -3039,12 +3186,15 @@ function openProductModal(editing, main) {
       <div class="field">${imgPickerHtml("pImg", { label: "صورة المنتج", current: editing?.imgUrl || "" })}</div>
       <div class="field"><label for="pName">اسم المنتج</label>
         <input id="pName" maxlength="100" value="${esc(editing?.name || "")}" placeholder="مثال: بروتين واي، مياه"></div>
-      <div class="field"><label for="pPrice">السعر</label>
+      <div class="field"><label for="pPrice">سعر البيع</label>
         <div class="pwrow">
           <input id="pPrice" type="number" inputmode="decimal" min="0" step="any" dir="ltr" value="${esc(editing?.price ?? "")}" placeholder="0">
           <select id="pCur" style="width:auto;min-width:150px" aria-label="العملة">${currencyOptions(gymCur)}</select>
         </div>
         <div class="hint">الافتراضي بالجنيه. اختر عملة أخرى للبيع في دول أخرى، وتنطبق على كل أسعار الجيم.</div></div>
+      <div class="field"><label for="pCost">سعر الشراء (التكلفة)</label>
+        <input id="pCost" type="number" inputmode="decimal" min="0" step="any" dir="ltr" value="${esc(editing?.cost ?? "")}" placeholder="0">
+        <div class="hint">لحساب أرباح الستور والكافتيريا.</div></div>
       <details class="more"><summary>خيارات إضافية (القسم والكمية)</summary>
         <div class="two" style="margin-top:10px">
           <div class="field"><label for="pCat">القسم</label>
@@ -3061,7 +3211,7 @@ function openProductModal(editing, main) {
   $("#prodForm", ov).addEventListener("submit", async ev => {
     ev.preventDefault();
     const name = $("#pName").value.trim(), price = num($("#pPrice").value);
-    const category = $("#pCat").value, stock = Math.max(0, Math.round(num($("#pStock").value)));
+    const category = $("#pCat").value, stock = Math.max(0, Math.round(num($("#pStock").value))), cost = Math.max(0, num($("#pCost").value) || 0);
     const cur = $("#pCur").value;
     if (!name) return toast("اكتب اسم المنتج.");
     if (price <= 0) return toast("اكتب سعرًا صحيحًا.");
@@ -3080,8 +3230,8 @@ function openProductModal(editing, main) {
         await setDoc(ref("meta", "public"), { currency: cur }, { merge: true });
         G.gym.currency = cur; CUR = cur;
       }
-      if (editing) await updateDoc(ref("products", editing.id), { name, category, imgUrl, price, stock });
-      else await addDoc(col("products"), { name, category, imgUrl, price, stock, createdAt: serverTimestamp() });
+      if (editing) await updateDoc(ref("products", editing.id), { name, category, imgUrl, price, cost, stock });
+      else await addDoc(col("products"), { name, category, imgUrl, price, cost, stock, createdAt: serverTimestamp() });
       await loadProducts();
       closeModal();
       toast("تم حفظ المنتج");
@@ -3172,19 +3322,31 @@ function renderMoney(main, tok, pay, exp) {
     (acc[k] = acc[k] || { title: k, amount: 0 }).amount += Number(x.amount) || 0;
     return acc;
   }, {})).sort((a, b) => b.amount - a.amount).slice(0, 5);
+  bindKpis(main, {
+    rev: { title: "إجمالي الإيرادات", rows: payments.map(p => ({ a: pName(p) + " · " + (p.date || ""), b: money(p.amount) })) },
+    ex: { title: "المصروفات", rows: expenses.map(x => ({ a: (x.title || "—") + " · " + (x.date || ""), b: money(x.amount) })) },
+    debt: { title: "مدين (مستحق من الأعضاء)", rows: debtors.map(m => ({ a: m.name, b: money(m.balance), id: m.id })) },
+    pay: { title: "دائن (رواتب لم تُصرف)", rows: EMPLOYEES.filter(e => !salariesPaidSet.has(e.id)).map(e => ({ a: e.name, b: money(e.baseSalary) })) },
+    mem: { title: "إجمالي الأعضاء", rows: MEMBERS.map(m => ({ a: m.name, b: m.planName || "—", id: m.id })) },
+    net: { title: "الصافي الفعلي (بعد الرواتب)", rows: [{ a: "إجمالي الإيرادات", b: money(rev) }, { a: "المصروفات", b: money(ex) }, { a: "دائن (رواتب لم تُصرف)", b: money(payrollDue) }, { a: "الصافي الفعلي (بعد الرواتب)", b: money(cashNet) }] }
+  });
+  setTimeout(() => loadStoreProfit($("#storeProfit")), 0);
+  setTimeout(() => loadStaffReceipts($("#rcPending"), query(col("receipts"), where("status", "==", "pending"))), 0);
 
   main.innerHTML = `
   <div class="top" style="margin-bottom:12px">
     <h2 style="margin:0">${ico("wallet")} لوحة التحكم المالية</h2>
     <button class="btn soft sm" type="button" id="exportExcelBtn">${ico("download", "sm")} تصدير Excel</button>
   </div>
+  <h2>${ico("store")} أرباح الستور والكافتيريا (هذا الشهر)</h2><div class="panel" id="storeProfit" style="margin-bottom:14px"><p class="muted">جاري التحميل…</p></div>
+  <h2>${ico("image")} إيصالات بانتظار المراجعة</h2><div class="rows" id="rcPending" style="margin-bottom:14px"></div>
   <div class="kpi-grid" style="margin-bottom:14px">
-    <div class="kpi accent"><div class="kl">${ico("trendingUp", "sm")} إجمالي الإيرادات</div><div class="kv">${money(rev)}</div></div>
-    <div class="kpi"><div class="kl">${ico("trendingDown", "sm")} المصروفات</div><div class="kv">${money(ex)}</div></div>
-    <div class="kpi"><div class="kl">${ico("alert", "sm")} مدين (مستحق من الأعضاء)</div><div class="kv">${money(totalDebt)}</div></div>
-    <div class="kpi"><div class="kl">${ico("users", "sm")} دائن (رواتب لم تُصرف)</div><div class="kv">${money(payrollDue)}</div></div>
-    <div class="kpi"><div class="kl">${ico("users", "sm")} إجمالي الأعضاء</div><div class="kv">${MEMBERS.length}</div></div>
-    <div class="kpi big"><div class="kl">${ico("wallet", "sm")} الصافي الفعلي (بعد الرواتب)</div><div class="kv">${money(cashNet)}</div></div>
+    <div class="kpi accent" data-k="rev"><div class="kl">${ico("trendingUp", "sm")} إجمالي الإيرادات</div><div class="kv">${money(rev)}</div></div>
+    <div class="kpi" data-k="ex"><div class="kl">${ico("trendingDown", "sm")} المصروفات</div><div class="kv">${money(ex)}</div></div>
+    <div class="kpi" data-k="debt"><div class="kl">${ico("alert", "sm")} مدين (مستحق من الأعضاء)</div><div class="kv">${money(totalDebt)}</div></div>
+    <div class="kpi" data-k="pay"><div class="kl">${ico("users", "sm")} دائن (رواتب لم تُصرف)</div><div class="kv">${money(payrollDue)}</div></div>
+    <div class="kpi" data-k="mem"><div class="kl">${ico("users", "sm")} إجمالي الأعضاء</div><div class="kv">${MEMBERS.length}</div></div>
+    <div class="kpi big" data-k="net"><div class="kl">${ico("wallet", "sm")} الصافي الفعلي (بعد الرواتب)</div><div class="kv">${money(cashNet)}</div></div>
   </div>
   <div class="panel" style="margin-bottom:14px">
     <div class="stat"><span>إيراد الاشتراكات</span><b>${money(subRev)}</b></div>
@@ -3248,12 +3410,16 @@ function renderMoney(main, tok, pay, exp) {
     await sharePdf(blob, `invoice_${no}.pdf`, { text: `${L("فاتورة", "Invoice")} #${no} - ${G.gym.name || ""}`, phone: mem.phone || "", subject: `${L("فاتورة", "Invoice")} #${no}` });
   })));
 
-  (function payroll() {
+  (async function payroll() {
     const box = $("#payroll"), mk = monthStart().slice(0, 7);
+    let adj = [];
+    try { adj = (await getDocs(query(col("payroll_adjustments"), where("month", "==", mk)))).docs.map(d => ({ id: d.id, ...d.data() })); } catch {}
+    if (!box || !document.body.contains(box)) return;
+    const adjOf = e => { const a = adj.filter(x => x.employeeId === e.id), b = sum(a.filter(x => x.type === "bonus")), d = sum(a.filter(x => x.type === "deduction")); return { b, d, net: (Number(e.baseSalary) || 0) + b - d }; };
     const paid = new Set(expenses.filter(x => x.type === "salary" && x.month === mk).map(x => x.employeeId));
     const jobName = e => (JOBS.find(j => j.key === e.jobKey) || {}).label || e.jobCustom || "";
     if (!EMPLOYEES.length) { box.innerHTML = `<div class="empty">لا يوجد موظفون مضافون بعد. أضفهم من تبويب الموظفون.</div>`; return; }
-    const total = sum(EMPLOYEES, "baseSalary"), done = sum(EMPLOYEES.filter(e => paid.has(e.id)), "baseSalary");
+    const total = EMPLOYEES.reduce((a, e) => a + adjOf(e).net, 0), done = EMPLOYEES.filter(e => paid.has(e.id)).reduce((a, e) => a + adjOf(e).net, 0);
     box.innerHTML = `
       <div class="stat"><span>إجمالي الرواتب الشهرية</span><b>${money(total)}</b></div>
       <div class="stat"><span>تم صرفه هذا الشهر</span><b>${money(done)}</b></div>
@@ -3261,8 +3427,11 @@ function renderMoney(main, tok, pay, exp) {
       <div class="rows" style="margin-top:10px">${EMPLOYEES.map(e => `
         <div class="row"><div class="name">${esc(e.name || "")} <span class="muted">· ${esc(jobName(e))}</span></div>
           <div class="meta">${paid.has(e.id) ? "✔ تم صرف راتب هذا الشهر" : "لم يُصرف بعد"}</div>
+          <div class="meta">حوافز: +${money(adjOf(e).b)} · خصومات: -${money(adjOf(e).d)} · الصافي: <b>${money(adjOf(e).net)}</b></div>
           <div class="acts" style="display:flex;gap:6px;align-items:center">
             <input type="number" inputmode="decimal" min="0" dir="ltr" style="width:110px" data-sal="${esc(e.id)}" value="${esc(Number(e.baseSalary) || "")}" placeholder="الراتب">
+            <button class="btn ghost sm" type="button" data-adj="bonus:${esc(e.id)}" ${paid.has(e.id) ? "disabled" : ""}>+ حافز</button>
+            <button class="btn ghost sm" type="button" data-adj="deduction:${esc(e.id)}" ${paid.has(e.id) ? "disabled" : ""}>− خصم</button>
             <button class="btn soft sm" type="button" data-slip="${esc(e.id)}">قسيمة PDF</button>
             <button class="btn sm" type="button" data-pay="${esc(e.id)}" ${paid.has(e.id) ? "disabled" : ""}>صرف الراتب</button>
           </div></div>`).join("")}</div>
@@ -3272,11 +3441,30 @@ function renderMoney(main, tok, pay, exp) {
         <button class="btn soft" type="button" id="payCsv">كشف الرواتب Excel</button>
       </div>`;
     const pay = async e => {
-      const amount = Number(e.baseSalary) || 0;
+      const amount = adjOf(e).net;
       if (amount <= 0) return false;
       await addDoc(col("expenses"), { title: `راتب: ${e.name || ""}`, amount, date: todayStr(), type: "salary", employeeId: e.id, month: mk, ts: serverTimestamp(), by: G.uid });
       return true;
     };
+    $$("[data-adj]", box).forEach(b => b.addEventListener("click", () => {
+      const [type, id] = b.dataset.adj.split(":"), e = EMPLOYEES.find(x => x.id === id); if (!e) return;
+      const ov = openModal(`<div class="modal-h"><b>${type === "bonus" ? "إضافة حافز" : "إضافة خصم"} · ${esc(e.name || "")}</b><button class="btn ghost sm" type="button" id="aClose" aria-label="إغلاق">${ico("x", "sm")}</button></div>
+        <form id="adjForm" novalidate>
+          <div class="field"><label for="aAmt">المبلغ</label><input id="aAmt" type="number" inputmode="decimal" min="0" step="any" dir="ltr"></div>
+          <div class="field"><label for="aNote">السبب (اختياري)</label><input id="aNote" maxlength="80"></div>
+          <button class="btn" type="submit">${ico("check")} حفظ</button>
+        </form>`);
+      $("#aClose", ov).addEventListener("click", closeModal);
+      $("#adjForm", ov).addEventListener("submit", async ev => {
+        ev.preventDefault();
+        const amount = num($("#aAmt").value);
+        if (!(amount > 0)) return toast("اكتب مبلغًا صحيحًا.");
+        try {
+          await addDoc(col("payroll_adjustments"), { employeeId: e.id, employeeName: e.name || "", month: mk, type, amount, note: $("#aNote").value.trim(), date: todayStr(), ts: serverTimestamp(), by: G.uid });
+          closeModal(); toast("تم الحفظ"); renderOwner();
+        } catch (er) { toast(errText(er)); }
+      });
+    }));
     $$("[data-sal]", box).forEach(inp => inp.addEventListener("change", async () => {
       const e = EMPLOYEES.find(x => x.id === inp.dataset.sal); if (!e) return;
       try { await updateDoc(ref("employees", e.id), { baseSalary: num(inp.value) }); e.baseSalary = num(inp.value); toast("تم حفظ الراتب"); }
@@ -3285,7 +3473,7 @@ function renderMoney(main, tok, pay, exp) {
     $$("[data-pay]", box).forEach(b => b.addEventListener("click", async () => {
       const e = EMPLOYEES.find(x => x.id === b.dataset.pay); if (!e) return;
       if (!(Number(e.baseSalary) > 0)) return toast("اكتب الراتب أولًا.");
-      if (!confirm(`صرف ${money(e.baseSalary)} لـ ${e.name}؟`)) return;
+      if (!confirm(`صرف ${money(adjOf(e).net)} لـ ${e.name}؟`)) return;
       b.disabled = true;
       try { await pay(e); toast("تم صرف الراتب وتسجيله في المصروفات"); renderOwner(); } catch (er) { b.disabled = false; toast(errText(er)); }
     }));
@@ -3294,28 +3482,28 @@ function renderMoney(main, tok, pay, exp) {
       const e = EMPLOYEES.find(x => x.id === b.dataset.slip); if (!e) return;
       const blob = await buildDocPdf({
         title: L("قسيمة راتب", "Payslip"), sub: mk,
-        rows: [[L("الموظف", "Employee"), e.name || ""], [L("الوظيفة", "Job"), jobName(e)], [L("الشهر", "Month"), mk], [L("الحالة", "Status"), stLabel(e)]],
-        total: [L("صافي الراتب", "Net salary"), money(e.baseSalary || 0)]
+        rows: [[L("الموظف", "Employee"), e.name || ""], [L("الوظيفة", "Job"), jobName(e)], [L("الشهر", "Month"), mk], [L("الراتب الأساسي", "Base salary"), money(e.baseSalary || 0)], [L("حوافز", "Bonuses"), money(adjOf(e).b)], [L("خصومات", "Deductions"), money(adjOf(e).d)], [L("الحالة", "Status"), stLabel(e)]],
+        total: [L("صافي الراتب", "Net salary"), money(adjOf(e).net)]
       });
       await sharePdf(blob, `payslip_${(e.name || "staff").replace(/\s+/g, "_")}_${mk}.pdf`, { text: `${L("قسيمة راتب", "Payslip")} ${mk} - ${e.name || ""}`, phone: e.phone || "", email: e.email || "", subject: `${L("قسيمة راتب", "Payslip")} ${mk}` });
     })));
     $("#payPdf").addEventListener("click", ev => withBusy(ev.currentTarget, async () => {
       const blob = await buildDocPdf({
         title: L("كشف رواتب الشهر", "Monthly payroll"), sub: mk,
-        rows: EMPLOYEES.map(e => [`${e.name || ""} · ${jobName(e)}`, `${money(e.baseSalary || 0)} — ${stLabel(e)}`]),
+        rows: EMPLOYEES.map(e => [`${e.name || ""} · ${jobName(e)}`, `${money(adjOf(e).net)} — ${stLabel(e)}`]),
         total: [L("الإجمالي", "Total"), money(total)]
       });
       await sharePdf(blob, `payroll_${mk}.pdf`, { text: `${L("كشف رواتب", "Payroll")} ${mk}`, subject: `${L("كشف رواتب", "Payroll")} ${mk}` });
     }));
     $("#payCsv").addEventListener("click", () => {
       dlCsv([[L("الاسم", "Name"), L("الوظيفة", "Job"), L("الراتب", "Salary"), L("الحالة", "Status")],
-        ...EMPLOYEES.map(e => [e.name, jobName(e), Number(e.baseSalary) || 0, stLabel(e)]), ["", "", total, L("الإجمالي", "Total")]], `payroll_${mk}.csv`);
+        ...EMPLOYEES.map(e => [e.name, jobName(e), adjOf(e).net, stLabel(e)]), ["", "", total, L("الإجمالي", "Total")]], `payroll_${mk}.csv`);
       toast(L("تم تحميل ملف Excel", "Excel file downloaded"));
     });
     $("#payAll").addEventListener("click", async () => {
       const todo = EMPLOYEES.filter(e => !paid.has(e.id) && Number(e.baseSalary) > 0);
       if (!todo.length) return toast("لا توجد رواتب متبقية.");
-      if (!confirm(`صرف ${todo.length} راتب بإجمالي ${money(sum(todo, "baseSalary"))}؟`)) return;
+      if (!confirm(`صرف ${todo.length} راتب بإجمالي ${money(todo.reduce((a, e) => a + adjOf(e).net, 0))}؟`)) return;
       try { for (const e of todo) await pay(e); toast("تم صرف الرواتب"); renderOwner(); } catch (er) { toast(errText(er)); }
     });
   })();
@@ -3391,6 +3579,8 @@ function screenSettings(main, tok) {
       <div class="field"><label for="cfgVoda">فودافون كاش</label><input id="cfgVoda" dir="ltr" maxlength="60" value="${esc(G.gym.vodafoneCash || "")}" placeholder="010xxxxxxxx"></div>
       <div class="field"><label for="cfgOrange">أورانج كاش</label><input id="cfgOrange" dir="ltr" maxlength="60" value="${esc(G.gym.orangeCash || "")}" placeholder="012xxxxxxxx"></div>
     </div>
+    <div class="field"><label for="cfgBank">بيانات التحويل البنكي (اسم البنك، رقم الحساب / IBAN)</label><textarea id="cfgBank" dir="ltr" rows="3" maxlength="300">${esc(G.gym.bank || "")}</textarea></div>
+    <div class="field"><label>طرق الدفع الظاهرة للأعضاء</label>${[["instapay","إنستا باي (InstaPay)"],["vodafone","فودافون كاش"],["orange","أورانج كاش"],["bank","تحويل بنكي"]].map(([k, n]) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" id="cfgShow_${k}" ${(G.gym.payShow || {})[k] !== false ? "checked" : ""}> ${n}</label>`).join("")}</div>
     <button class="btn" type="submit" id="saveCfgBtn">${ico("check")} حفظ إعدادات الجيم</button>
   </form>
 
@@ -3464,7 +3654,8 @@ function screenSettings(main, tok) {
       }
       const data = {
         name: G.gym.name || "", logoUrl, currency: $("#cfgCur").value,
-        instapay: $("#cfgInsta").value.trim(), vodafoneCash: $("#cfgVoda").value.trim(), orangeCash: $("#cfgOrange").value.trim()
+        instapay: $("#cfgInsta").value.trim(), vodafoneCash: $("#cfgVoda").value.trim(), orangeCash: $("#cfgOrange").value.trim(),
+        bank: $("#cfgBank").value.trim(), payShow: Object.fromEntries(["instapay", "vodafone", "orange", "bank"].map(k => [k, $("#cfgShow_" + k).checked]))
       };
       await setDoc(ref("meta", "public"), data, { merge: true });
       Object.assign(G.gym, data); CUR = data.currency;
@@ -3751,6 +3942,7 @@ async function loadGyms() {
         <button class="btn ghost sm" data-act="edit">${ico("edit", "sm")} تعديل بيانات الجيم والمدير</button>
         ${g.ownerUid ? `<button class="btn ghost sm" data-act="toggleMgr">${mgrActive ? "إيقاف المدير" : "تنشيط المدير"}</button>` : ""}
         ${g.ownerEmail ? `<button class="btn ghost sm" data-act="resetMgr">${ico("lock", "sm")} رابط كلمة المرور للمدير</button>` : ""}
+        ${end && end.getTime() - Date.now() < 7 * 864e5 ? (() => { const msg = `مرحبًا ${g.ownerName || ""}، اشتراك جيم "${g.name || ""}" في Gym Prime ينتهي بتاريخ ${fmtDate(end)}. برجاء التجديد لتفادي توقف الخدمة.`; return `<a class="btn soft sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(g.ownerPhone || "", msg))}">${ico("whatsapp", "sm")} تنبيه واتساب</a>${g.ownerEmail ? `<a class="btn soft sm" href="mailto:${esc(g.ownerEmail)}?subject=${encodeURIComponent("تنبيه انتهاء الاشتراك")}&body=${encodeURIComponent(msg)}">تنبيه بالإيميل</a>` : ""}`; })() : ""}
         <button class="btn ghost sm" data-act="copyLink">${ico("copy", "sm")} رابط دخول الأعضاء</button>
       </div>
       <div data-editbox></div>
@@ -3848,11 +4040,19 @@ function openGymEditor(card, g, oldUid) {
 
 /* ---------- Language: Arabic / English ---------- */
 const I18N = {"الإدارة والموظفون": "Management & staff", "دخول عضو": "Member login", "دخول المدير، المحاسب، الاستقبال، الكابتن، أو مسؤول النظام.": "Login for owner, accountant, reception, coach, or system admin.", "الإيميل": "Email", "كلمة المرور": "Password", "دخول": "Log in", "نسيت كلمة المرور؟": "Forgot password?", "الدخول بحساب جوجل": "Sign in with Google", "للموظفين المضافين بإيميل Gmail الخاص بهم.": "For staff added with their own Gmail address.", "ادخل برقم موبايلك وكلمة المرور التي سلّمها لك الجيم.": "Enter your mobile number and the password the gym gave you.", "رقم الموبايل": "Mobile number", "الجيم محفوظ على هذا الجهاز.": "The gym is saved on this device.", "تغيير الجيم": "Change gym", "كود الجيم": "Gym code", "موجود في الرابط الذي أرسله لك الجيم": "Found in the link the gym sent you", "الأسهل أن تفتح الرابط الذي أرسله لك الجيم وسيُملأ الكود تلقائيًا.": "Easiest: open the link the gym sent you and the code fills in automatically.", "دخول العضو": "Member log in", "اكتب الإيميل وكلمة المرور.": "Enter the email and password.", "صيغة الإيميل غير صحيحة.": "Invalid email format.", "جاري الدخول…": "Logging in…", "الإيميل أو كلمة المرور غير صحيحة.": "Incorrect email or password.", "اكتب إيميلًا صحيحًا أولًا ثم اضغط «نسيت كلمة المرور».": "Enter a valid email first, then tap \"Forgot password\".", "إذا كان الإيميل مسجلًا فسيصلك رابط إعادة تعيين كلمة المرور.": "If this email is registered, a password reset link will be sent to it.", "كود الجيم غير صحيح. افتح الرابط الذي أرسله لك الجيم.": "Invalid gym code. Open the link the gym sent you.", "اكتب رقم الموبايل وكلمة المرور.": "Enter the mobile number and password.", "رقم الموبايل أو كلمة المرور غير صحيحة.": "Incorrect mobile number or password.", "إعادة المحاولة": "Retry", "تعديل": "Edit", "حذف": "Delete", "رجوع": "Back", "إغلاق": "Close", "خروج": "Log out", "تسجيل الخروج": "Sign out", "توليد": "Generate", "تجديد": "Renew", "إرسال": "Send", "الكل": "All", "الآن": "Now", "اليوم": "Today", "أمس": "Yesterday", "نشط": "Active", "ساري": "Active", "منتهي": "Expired", "ينتهي قريبًا": "Expiring soon", "قريب الانتهاء": "Expiring soon", "غير محدد": "Not set", "متاح": "Available", "غير متوفر": "Unavailable", "متوفر": "Available", "مفعّل": "Enabled", "غير مفعّل": "Disabled", "مدفوع": "Paid", "جاري التحميل…": "Loading…", "جاري التحميل": "Loading", "جاري الحفظ…": "Saving…", "جاري الحفظ": "Saving", "تم الحفظ": "Saved", "تم النسخ": "Copied", "تعذر النسخ": "Couldn't copy", "أعد التحميل": "Reload", "تواصل مع الإدارة": "Contact management", "خطأ غير معروف": "Unknown error", "تعذر إتمام العملية": "Couldn't complete the operation", "الأعضاء": "Members", "عضو": "Member", "عضو جديد": "New member", "موظف": "Employee", "موظف آخر": "Another employee", "الاسم": "Name", "اكتب الاسم": "Enter the name", "اكتب اسم العضو": "Enter the member's name", "كود": "Code", "الكود": "Code", "آخر دخول": "Last visit", "لم يسجل بعد": "Not registered yet", "بحث بالاسم أو الموبايل أو الكود": "Search by name, mobile or code", "تصفية": "Filter", "عليه مبلغ": "Owes a balance", "يظهر أول 100 نتيجة. استخدم البحث.": "Showing the first 100 results. Use search.", "لا توجد نتائج.": "No results.", "لا يوجد أعضاء بعد. اضغط «عضو جديد» لإضافة أول عضو.": "No members yet. Tap \"New member\" to add the first one.", "الباقة": "Plan", "الخطة": "Plan", "لا توجد باقات اشتراك. اطلب من المدير إضافة باقة من «الإعدادات».": "No subscription plans. Ask the owner to add a plan from Settings.", "تاريخ بداية الاشتراك": "Subscription start date", "السعر": "Price", "المدفوع الآن": "Paid now", "عدد التمارين في الباقة": "Sessions included in the plan", "التمارين": "Sessions", "التمارين المتبقية": "Remaining sessions", "المتبقي على العضو": "Remaining balance on member", "مدفوع بالكامل.": "Fully paid.", "المدفوع أكبر من السعر.": "Paid amount is more than the price.", "اختر باقة": "Choose a plan", "اختر تاريخ البداية": "Choose the start date", "رقم الموبايل (هو اسم الدخول)": "Mobile number (used as login)", "كلمة مرور دخول العضو": "Member's login password", "تظهر لك مرة واحدة بعد الحفظ لتسلّمها للعضو. امسحها لو لا تريد إنشاء دخول الآن.": "Shown to you once after saving, to hand to the member. Clear it if you don't want to create a login now.", "اكتب رقم موبايل صحيحًا لإنشاء الدخول، أو امسح كلمة المرور.": "Enter a valid mobile number to create the login, or clear the password.", "هذا الرقم مسجل لعضو آخر. هل تريد المتابعة؟": "This number is registered to another member. Continue anyway?", "تم حفظ العضو لكن تعذر حفظ الصورة": "Member saved, but the photo couldn't be saved", "تم حفظ العضو لكن تعذر إنشاء الدخول": "Member saved, but the login couldn't be created", "حفظ العضو": "Save member", "صورة العضو": "Member photo", "تعديل بيانات العضو": "Edit member details", "أضف رقم موبايل صحيحًا للعضو أولًا من «تعديل»": "Add a valid mobile number for the member first, from \"Edit\"", "المبلغ المتبقي": "Remaining amount", "دخول العضو بالموبايل": "Member mobile login", "تسجيل دفعة": "Record a payment", "كلمة مرور جديدة / إعادة إنشاء الدخول": "New password / recreate login", "إنشاء دخول للعضو": "Create member login", "إيقاف / تفعيل الدخول": "Disable / enable login", "سجل الاشتراكات": "Subscription history", "سجل الدفعات": "Payment history", "كلمة المرور الجديدة للعضو": "New password for the member", "سيتوقف الدخول القديم ويُنشأ دخول جديد.": "The old login will stop and a new one will be created.", "الدخول برقم الموبايل": "Login via mobile number", "حفظ وإظهار البيانات": "Save and show details", "تم تفعيل دخول العضو": "Member login enabled", "تم إيقاف دخول العضو": "Member login disabled", "تسجيل الدفعة": "Record payment", "اكتب مبلغًا صحيحًا": "Enter a valid amount", "المبلغ أكبر من المتبقي": "Amount is greater than the remaining balance", "تم تسجيل الدفعة": "Payment recorded", "لا يوجد سجل": "No history", "لا توجد دفعات": "No payments", "تجديد اشتراك": "Renew subscription", "تأكيد التجديد": "Confirm renewal", "تم تجديد الاشتراك": "Subscription renewed", "لو غيّرت الرقم، اضغط بعدها «كلمة مرور جديدة / إعادة إنشاء الدخول» ليعمل الدخول بالرقم الجديد.": "If you changed the number, tap \"New password / recreate login\" afterwards so the login works with the new number.", "الرقم الجديد": "New number", "تم الحفظ لكن تعذر حفظ الصورة": "Saved, but the photo couldn't be saved", "حفظ التعديل": "Save changes", "أدوات الدعم (مسؤول النظام فقط)": "Support tools (system admin only)", "تصحيح الاشتراك": "Adjust subscription", "تاريخ انتهاء الاشتراك": "Subscription end date", "المبلغ المتبقي على العضو": "Remaining amount owed by member", "إجمالي تمارين الباقة": "Total sessions in the plan", "حفظ التصحيح": "Save adjustment", "تسوية مالية (قيد تصحيح في سجل المدفوعات)": "Financial adjustment (correction entry in the payments log)", "المبلغ (سالب لإلغاء دفعة خاطئة)": "Amount (negative to cancel a wrong payment)", "السبب": "Reason", "إضافة قيد التصحيح": "Add correction entry", "المبلغ غير صحيح": "Invalid amount", "تم حفظ التصحيح": "Correction saved", "اكتب مبلغًا غير صفري": "Enter a non-zero amount", "اكتب سبب التصحيح": "Enter the reason for the correction", "تمت إضافة قيد التصحيح": "Correction entry added", "جاري إنشاء الكود…": "Generating code…", "جاري إنشاء الكود": "Generating code", "كلمة المرور لا تُحفظ في أي مكان، لذلك تُطبع على البطاقة فقط لحظة إنشائها.": "The password isn't stored anywhere, so it's printed on the card only at the moment it's created.", "تم إنشاء كارت العضو": "Member card created", "سيتوقف الدخول القديم للعضو ويُنشأ دخول جديد بكلمة مرور جديدة. متابعة؟": "The member's old login will stop and a new one with a new password will be created. Continue?", "تم إنشاء الدخول والكارت": "Login and card created", "تعذر إنشاء": "Couldn't create", "بطاقة عضوية": "Membership card", "الموبايل": "Mobile", "بيانات الدخول إلى حسابك": "Your account login details", "اسم الدخول (رقم الموبايل)": "Login name (mobile number)", "تُسلَّم لك من الاستقبال": "Given to you by reception", "امسح للدخول": "Scan to log in", "غيّر كلمة المرور بعد أول دخول ولا تشاركها مع أحد": "Change the password after your first login and don't share it with anyone", "بيانات دخول": "Login details", "كارت": "Card", "نسخ البيانات": "Copy details", "تحميل كارت": "Download card", "تم إنشاء الكارت": "Card created", "تغيير كلمة المرور": "Change password", "كلمة المرور الجديدة": "New password", "تأكيد كلمة المرور": "Confirm password", "أحرف على الأقل وتحتوي على حروف إنجليزية وأرقام": "characters minimum, with English letters and numbers", "حفظ كلمة المرور": "Save password", "كلمتا المرور غير متطابقتين": "Passwords don't match", "تم تغيير كلمة المرور": "Password changed", "كلمة المرور لازم تكون 8 أحرف أو أرقام على الأقل.": "The password must be at least 8 letters or digits.", "كلمة المرور لازم تحتوي على حروف إنجليزية وأرقام.": "The password must contain English letters and numbers.", "المظهر والصوت": "Appearance & sound", "الوضع الليلي (Dark Mode)": "Dark mode", "الوضع الليلي": "Dark mode", "إيقافه": "Turn it off", "تشغيله": "Turn it on", "صوت تأكيد قراءة الكود": "Scan confirmation sound", "تسريع التحميل (حفظ البيانات على الجهاز)": "Faster loading (cache data on device)", "سيُعاد تحميل الصفحة لتطبيق الإعداد…": "Page will reload to apply…", "هوية الجيم وروابط الدفع": "Gym identity & payment links", "عملة الجيم": "Gym currency", "اسم الجيم": "Gym name", "شعار الجيم": "Gym logo", "شعار الجيم (رابط)": "Gym logo (link)", "إنستا باي (رابط أو عنوان)": "InstaPay (link or handle)", "إنستا باي": "InstaPay", "فتح إنستا باي": "Open InstaPay", "لم يضف الجيم بيانات إنستا باي بعد": "The gym hasn't added InstaPay details yet", "لم يضف الجيم رقم فودافون كاش بعد": "The gym hasn't added a Vodafone Cash number yet", "لم يضف الجيم رقم أورانج كاش بعد": "The gym hasn't added an Orange Cash number yet", "فودافون كاش": "Vodafone Cash", "أورانج كاش": "Orange Cash", "تواصل للدفع": "Contact to pay", "حفظ إعدادات الجيم": "Save gym settings", "تم حفظ إعدادات الجيم": "Gym settings saved", "جاري رفع الشعار…": "Uploading logo…", "جاري رفع الشعار": "Uploading logo", "تم حفظ الشعار داخل قاعدة البيانات": "Logo saved to the database", "رابط دخول الأعضاء": "Member login link", "أرسل هذا الرابط للأعضاء مع رقم موبايلهم وكلمة المرور التي تولّدها لهم. الرابط يملأ كود الجيم تلقائيًا.": "Send this link to members along with their mobile number and the password you generate for them. The link fills in the gym code automatically.", "نسخ الرابط": "Copy link", "باقات الاشتراك": "Subscription plans", "لا توجد باقات.": "No plans.", "تعديل باقة": "Edit plan", "إضافة باقة": "Add plan", "اسم الباقة": "Plan name", "مثال: شهري": "Example: Monthly", "المدة بالأيام": "Duration in days", "الأيام": "Days", "عدد التمارين": "Number of sessions", "إضافة الباقة": "Add the plan", "إلغاء التعديل": "Cancel editing", "حذف هذه الباقة؟": "Delete this plan?", "اكتب اسم الباقة ومدتها بالأيام": "Enter the plan name and its duration in days", "الأمان": "Security", "عضو لديهم كلمة مرور قديمة محفوظة كنص في قاعدة البيانات. احذفها الآن، ثم أنشئ لهم دخولًا جديدًا من صفحة العضو.": "members have an old password stored as plain text in the database. Delete it now, then create a new login for them from the member's page.", "حذف كلمات المرور القديمة": "Delete old passwords", "كلمات مرور مخزنة كنص": "Passwords stored as plain text", "لا يوجد": "None", "حذف كلمات المرور القديمة المخزنة لجميع الأعضاء؟ لن يعمل الدخول القديم بها": "Delete the old stored passwords for all members? The old login with them will stop working", "تم حذف كلمات المرور القديمة": "Old passwords deleted", "لأي مشكلة أو استفسار تواصل مباشرة مع الدعم الفني عبر واتساب": "For any issue or question, contact support directly via WhatsApp", "الدعم الفني": "Support", "الدعم الفني عبر واتساب": "WhatsApp Support", "حسابي": "My account", "الحساب": "Account", "المستخدم": "User", "الصلاحية": "Role", "مدير الجيم": "Gym manager", "الستور": "Store", "ستور": "Store", "ستور وكافتيريا": "Store & cafeteria", "الكافتيريا": "Cafeteria", "منتجات الجيم": "Gym products", "نقطة البيع": "Point of sale", "إدارة المنتجات": "Manage products", "إضافة منتج جديد": "Add new product", "منتج جديد": "New product", "كل الأقسام (الجيم + الكافتيريا)": "All categories (Gym + Cafeteria)", "الكافتيريا والمشروبات": "Cafeteria & drinks", "منتجات ومكملات الجيم": "Gym products & supplements", "منتج": "Product", "المنتج": "Product", "المنتجات": "Products", "نفد المخزون": "Out of stock", "متاح ": "Available: ", "لا توجد منتجات في هذا القسم.": "No products in this category.", "سلة المشتريات": "Shopping cart", "سلة": "Cart", "إنقاص": "Decrease", "زيادة": "Increase", "طريقة الدفع": "Payment method", "دفع نقدي الآن (كاش)": "Pay cash now", "نقدًا": "Cash", "إضافة على حساب عضو (آجل)": "Add to a member's account (on credit)", "على حساب": "On credit", "اضغط على أي منتج بالأعلى لإضافته للسلة": "Tap any product above to add it to the cart", "لا توجد كمية إضافية في المخزون": "No more stock available", "وصلت للحد الأقصى المتاح بالمخزون": "You've reached the maximum available stock", "اختر العضو لإضافة المبلغ على حسابه": "Choose the member to add the amount to their account", "اختر العضو": "Choose the member", "عميل نقدي": "Cash customer", "مبيعات الستور": "Store sales", "تم بيع بقيمة": "Sold for", "تمت إضافة": "Added", "المتاح": "Available", "لا توجد منتجات بعد. اضغط «منتج جديد» لإضافة أول منتج.": "No products yet. Tap \"New product\" to add the first one.", "حذف هذا المنتج نهائيًا؟": "Delete this product permanently?", "تم حذف المنتج": "Product deleted", "تعديل منتج": "Edit product", "صورة المنتج": "Product photo", "اسم المنتج": "Product name", "مثال: بروتين واي، مياه": "Example: Whey protein, Water", "العملة": "Currency", "الافتراضي بالجنيه. اختر عملة أخرى للبيع في دول أخرى، وتنطبق على كل أسعار الجيم.": "Default is Egyptian pound. Choose another currency to sell in other countries; it applies to all the gym's prices.", "خيارات إضافية (القسم والكمية)": "More options (category & quantity)", "القسم": "Category", "الكمية بالمخزون": "Quantity in stock", "حفظ المنتج": "Save product", "اكتب اسم المنتج": "Enter the product name", "اكتب سعرًا صحيحًا": "Enter a valid price", "جاري رفع الصورة…": "Uploading photo…", "جاري رفع الصورة": "Uploading photo", "تم حفظ الصورة داخل قاعدة البيانات": "Photo saved to the database", "تم حفظ المنتج": "Product saved", "إتمام عملية البيع": "Complete the sale", "إجمالي": "Total", "الكمية": "Quantity", "المخزون": "Stock", "بيع": "Sell", "المالية": "Finance", "ملخص الشهر": "Monthly summary", "تصدير Excel": "Export Excel", "تصدير": "Export", "إجمالي الإيرادات": "Total revenue", "إيراد الاشتراكات": "Subscription revenue", "إيراد الستور والكافتيريا": "Store & cafeteria revenue", "اشتراكات الجيم": "Gym subscriptions", "الستور والكافتيريا": "Store & cafeteria", "المصروفات": "Expenses", "الصافي": "Net", "التحليل المالي للشهر": "Monthly financial analysis", "الإيرادات مقابل المصروفات (يومي)": "Revenue vs expenses (daily)", "توزيع مصادر الإيرادات": "Revenue sources", "الإيرادات": "Revenue", "رواتب المدربين والموظفين": "Trainer & staff payroll", "إضافة مصروف": "Add expense", "البند": "Item", "التاريخ": "Date", "حفظ المصروف": "Save expense", "مصروفات الشهر": "This month's expenses", "لا توجد مصروفات هذا الشهر.": "No expenses this month.", "إيرادات الشهر": "This month's revenue", "لا توجد إيرادات هذا الشهر.": "No revenue this month.", "لا يوجد موظفون مضافون بعد. أضفهم من تبويب الموظفون.": "No staff yet. Add them from the Staff tab.", "إجمالي الرواتب الشهرية": "Total monthly salaries", "تم صرفه هذا الشهر": "Paid this month", "المتبقي للصرف": "Remaining to pay", "✔ تم صرف راتب هذا الشهر": "✔ Salary paid this month", "تم صرف راتب هذا الشهر": "Salary paid this month", "لم يُصرف بعد": "Not paid yet", "قسيمة PDF": "Payslip PDF", "قسيمة راتب": "Payslip", "قسيمة": "Slip", "الراتب": "Salary", "صرف الراتب": "Pay salary", "صرف": "Pay out", "صرف كل الرواتب المتبقية": "Pay all remaining salaries", "كشف الرواتب PDF": "Payroll PDF", "كشف الرواتب Excel": "Payroll Excel", "كشف رواتب الشهر": "Monthly payroll statement", "كشف رواتب": "Payroll statement", "تم حفظ الراتب": "Salary saved", "اكتب الراتب أولًا.": "Enter the salary first.", "تم صرف الراتب وتسجيله في المصروفات": "Salary paid and logged in expenses", "الحالة": "Status", "الموظف": "Employee", "الشهر": "Month", "صافي الراتب": "Net salary", "تم الصرف": "Paid", "لم يُصرف": "Unpaid", "لا توجد رواتب متبقية.": "No remaining salaries.", "تم صرف الرواتب": "Salaries paid", "تم تحميل ملف Excel": "Excel file downloaded", "راتب بإجمالي": "salary totalling", "تم تحميل شيت الإيرادات": "Revenue sheet downloaded", "أكمل البند والمبلغ والتاريخ.": "Fill in the item, amount and date.", "حذف هذا المصروف؟": "Delete this expense?", "المبلغ": "Amount", "البيان": "Details", "البيان / الملاحظات": "Details / notes", "العضو / المصدر": "Member / source", "فاتورة PDF": "Invoice PDF", "فاتورة": "Invoice", "شكرًا لثقتكم": "Thank you for your trust", "سداد متبقي": "Balance payment", "تصحيح": "Correction", "اشتراك": "Subscription", "العضو": "Member", "المتبقي": "Remaining", "ملاحظات": "Notes", "تنبيهات التجديد للمدير": "Renewal alerts for manager", "واتساب المدير": "Manager WhatsApp", "إيميل المدير": "Manager email", "أرسل لي واتساب": "Send me WhatsApp", "أرسل لي إيميل": "Send me email", "حفظ البيانات": "Save", "تفعيل الإشعارات": "Enable notifications", "اضغط لإرسال الملخص لنفسك.": "Tap to send yourself the summary.", "لا توجد اشتراكات قريبة الانتهاء الآن.": "No subscriptions expiring soon.", "لا توجد اشتراكات قريبة الانتهاء.": "No subscriptions expiring soon.", "تم تحميل الملف — أرفقه في واتساب أو الإيميل": "File downloaded — attach it in WhatsApp or email", "تنبيه تجديد": "Renewal alert", "تجديدات قريبة": "Upcoming renewals", "المتصفح لا يدعم الإشعارات": "The browser doesn't support notifications", "تم تفعيل الإشعارات": "Notifications enabled", "تم رفض الإذن من المتصفح": "Permission denied by the browser", "اكتب رقم واتساب المدير.": "Enter the owner's WhatsApp number.", "اكتب إيميل المدير.": "Enter the owner's email.", "تنبيه تجديد اشتراكات": "Subscription renewal alert", "الرئيسية": "Home", "ملخص اليوم": "Today's summary", "إيراد اليوم": "Today's revenue", "حضور اليوم": "Today's attendance", "اشتراك ساري": "Active", "هذا الشهر": "This month", "إجمالي الأعضاء": "Total members", "ينتهي اشتراكهم خلال 7 أيام": "Expiring within 7 days", "عضو ينتهي اشتراكهم خلال 7 أيام": "members expire within 7 days", "لا يوجد أحد قريب الانتهاء.": "No one is close to expiry.", "مبالغ متبقية على الأعضاء": "Outstanding balances", "لا توجد مبالغ متبقية.": "No outstanding balances.", "واتساب": "WhatsApp", "عليه": "owes", "حتى": "until", "يوجد": "There are", "الحضور": "Check-in", "تسجيل الحضور (كاميرا / كود)": "Record attendance (camera / code)", "كود العضو أو رقم الموبايل": "Member code or mobile number", "مثال: 1001 أو 010": "Example: 1001 or 010", "تسجيل": "Record", "مسح بالكاميرا": "Scan with camera", "إيقاف الكاميرا": "Stop camera", "تعذر تشغيل الكاميرا. اسمح للمتصفح باستخدامها أو اكتب الكود يدويًا.": "Couldn't start the camera. Allow the browser to use it, or type the code manually.", "غير موجود": "Not found", "لا يوجد عضو مطابق لهذا الكود أو الرقم": "No member matches this code or number", "الدخول ممنوع": "Entry not allowed", "لا يوجد اشتراك": "No subscription", "الاشتراك منتهي": "Subscription expired", "سُجّل حضوره اليوم بالفعل الساعة": "Already checked in today at", "عليه مبلغ متبقي": "Owes a remaining balance", "مرحبًا": "Welcome", "الدخول مسموح": "Entry allowed", "تم التسجيل": "Recorded", "سُجّل حضوره اليوم بالفعل (من جهاز آخر)": "Already checked in today (from another device)", "لم يسجل أحد حضوره اليوم": "No one has checked in today", "لا توجد بصمات في هذا اليوم": "No check-ins on this day", "حاضرون الآن": "Currently present", "انصرف اليوم": "Checked out today", "لم يسجل اليوم": "Not checked in today", "حضور": "Check-in", "انصراف": "Check-out", "بصمة حضور": "Check-in punch", "بصمة انصراف": "Check-out punch", "متر من الجيم": "meters from the gym", "آخر بصماتي": "My recent punches", "آخر بصمة": "Last punch", "لا توجد بصمات بعد": "No punches yet", "أنت خارج نطاق الجيم": "You're outside the gym's range", "متر من أصل": "meters out of", "تم تسجيل حضورك": "Your check-in was recorded", "تم تسجيل انصرافك": "Your check-out was recorded", "بصمة الحضور والانصراف": "Check-in & check-out punch", "غير مسجل حضور": "No attendance recorded", "يتم تحديد موقعك عبر": "Your location is determined via", "اسمح للمتصفح باستخدام الموقع": "Allow the browser to use location", "المتصفح لا يدعم تحديد الموقع": "The browser doesn't support location", "تعذر الحصول على موقع": "Couldn't get a location", "اسمح بصلاحية الموقع من المتصفح": "Allow location permission from the browser", "الموظفون": "Staff", "الموظفون وبصمة الحضور (GPS)": "Staff & GPS attendance", "الموظفون وبصمة الحضور": "Staff & attendance punch", "موقع الجيم الجغرافي": "Gym location", "خط العرض": "Latitude", "خط الطول": "Longitude", "النطاق المسموح (متر)": "Allowed range (m)", "موقعي الحالي": "My location", "حفظ موقع الجيم": "Save gym location", "تم حفظ موقع الجيم": "Gym location saved", "للتحقق من وجود الموظف داخل نطاق الجيم عند البصمة": "To verify the staff member is within the gym's range when punching", "لم يُحدد الموقع بعد": "Location not set yet", "تم التقاط الإحداثيات (دقة": "Coordinates captured (accuracy", "أدخل خط العرض وخط الطول أولًا": "Enter latitude and longitude first", "إضافة موظف (له حساب خاص)": "Add staff (own login)", "اكتب الوظيفة": "Enter the job", "مثال: مدرب سباحة": "Example: Swimming coach", "إيميل الموظف (يفضّل": "Staff email (preferably", "للدخول بجوجل)": "for Google sign-in)", "الاستقبال: الأعضاء والحضور والستور. المحاسب: المالية. باقي الوظائف: صفحة البصمة فقط.": "Reception: members, attendance & store. Accountant: finance. Other jobs: attendance punch page only.", "إنشاء الحساب": "Create account", "حساب نشط": "Active account", "حساب موقوف": "Suspended account", "إيقاف الحساب": "Suspend account", "تفعيل الحساب": "Activate account", "تم تفعيل الحساب": "Account activated", "تم إيقاف الحساب": "Account suspended", "رابط تغيير كلمة المرور": "Password reset link", "تم إرسال رابط تغيير كلمة المرور للإيميل": "Password reset link sent to the email", "لا يوجد موظفون بعد. أضف أول موظف من النموذج بالأعلى.": "No staff yet. Add the first one from the form above.", "سجل البصمات (الوظيفة بجانب الاسم)": "Punch log (job shown next to name)", "اكتب اسم الموظف": "Enter the staff member's name", "اكتب اسم الوظيفة": "Enter the job title", "حذف الموظف من القائمة؟ سيتوقف دخوله. سجل بصماته القديم يبقى محفوظًا.": "Remove the employee from the list? Their login will stop. Their old punch history stays saved.", "المدير": "Owner", "لم تُضَف كموظف في قائمة الجيم بعد. اطلب من المدير إضافتك لتظهر لك البصمة.": "You haven't been added as staff yet. Ask the owner to add you so the punch screen appears.", "لم يحدد المدير موقع الجيم بعد، لذلك لن يتم التحقق من النطاق.": "The owner hasn't set the gym's location yet, so the range won't be checked.", "كابتن": "Coach", "استقبال": "Reception", "محاسب": "Accountant", "عامل نظافة": "Cleaner", "عامل بوفيه": "Buffet worker", "بوفيه": "Buffet", "أمن وحراسة": "Security", "صيانة": "Maintenance", "عامل مخازن": "Storekeeper", "الوظيفة": "Job", "التغذية": "Nutrition", "إرشادات التغذية والترطيب اليومية": "Daily nutrition & hydration guidance", "تنبيه قبل وبعد التمرين": "Pre- and post-workout reminder", "إرشادات وتغذية واتساب للأعضاء": "WhatsApp nutrition guidance for members", "قالب جاهز": "Ready template", "اختر قالبًا": "Choose a template", "نص الرسالة": "Message text", "اكتب الإرشادات أو نظام التغذية": "Write the guidance or nutrition plan", "الفئة المستهدفة": "Target audience", "كل الأعضاء": "All members", "النشطون فقط": "Active only", "الإرسال المتتابع": "Sequential sending", "التالي": "Next", "لا يوجد أعضاء بأرقام صالحة": "No members with valid numbers", "قائمة الإرسال": "Send list", "لا يوجد أعضاء": "No members", "لوحة الإدارة": "Admin console", "الجيمات المشتركة ومديروها": "Subscribed gyms & their owners", "إضافة جيم ومدير": "Add a gym & owner", "كلمة مرور المدير": "Owner's password", "مدة الاشتراك بالأشهر": "Subscription length in months", "أكمل كل الخانات": "Fill in all the fields", "اكتب إيميلًا صحيحًا للمدير": "Enter a valid email for the owner", "جاري الإنشاء…": "Creating…", "جاري الإنشاء": "Creating", "تم إنشاء": "Created", "بنجاح": "successfully", "تم إنشاء حساب المدير لكن لم يكتمل ربطه بالجيم": "Owner account created, but linking it to the gym didn't complete", "جاري فتح الجيم…": "Opening the gym…", "جاري فتح الجيم": "Opening the gym", "تأكد من نشر قواعد الأمان الجديدة": "Make sure the new security rules are published", "لا توجد جيمات بعد. أضف أول جيم من النموذج بالأسفل.": "No gyms yet. Add the first one from the form below.", "عدد الجيمات": "Number of gyms", "جيمات نشطة": "Active gyms", "موقوفة / منتهية": "Suspended / expired", "موقوف": "Suspended", "ملغي": "Cancelled", "المدير نشط": "Owner active", "المدير موقوف": "Owner suspended", "عدد الأعضاء": "Number of members", "ينتهي الاشتراك": "Subscription ends", "دخول للجيم (وضع الدعم)": "Log into the gym (support mode)", "تمديد 30 يوم": "Extend 30 days", "تفعيل الجيم": "Activate gym", "إيقاف مؤقت": "Suspend temporarily", "إلغاء الاشتراك": "Cancel subscription", "إيقاف المدير": "Suspend owner", "تنشيط المدير": "Activate owner", "رابط كلمة المرور للمدير": "Password link for the owner", "إلغاء اشتراك": "Cancel the subscription", "سيتوقف دخول كل مستخدميه فورًا. يمكنك تفعيله لاحقًا.": "All its users' logins will stop immediately. You can reactivate it later.", "تم إرسال رابط تغيير كلمة المرور لإيميل المدير": "Password reset link sent to the owner's email", "إيميل جديد للمدير (اتركه فارغًا بدون تغيير)": "New email for the owner (leave blank to keep it unchanged)", "كلمة مرور جديدة (مطلوبة مع الإيميل الجديد)": "New password (required with the new email)", "تغيير الإيميل ينشئ حساب دخول جديد للمدير ويوقف القديم. أما تغيير كلمة المرور لنفس الإيميل فمن زر «رابط كلمة المرور للمدير».": "Changing the email creates a new login for the owner and stops the old one. To change the password for the same email, use the \"Password link for the owner\" button instead.", "اكتب اسم الجيم واسم المدير": "Enter the gym name and the owner's name", "اسم المدير": "Owner's name", "إنشاء الجيم": "Create the gym", "بيانات دخول مدير": "Owner login details", "الجيم غير موجود": "Gym not found", "تعديل بيانات الجيم والمدير": "Edit gym & owner details", "الحساب غير مضاف": "Account not added", "هذا الإيميل غير مضاف في أي جيم. اطلب من مدير الجيم إضافتك بنفس الإيميل، أو سجّل الخروج.": "This email isn't added to any gym. Ask the gym owner to add you with the same email, or sign out.", "الحساب موقوف": "Account suspended", "تم إيقاف هذا الحساب. تواصل مع إدارة الجيم.": "This account has been suspended. Contact the gym's management.", "صلاحية غير معروفة": "Unknown role", "لم نجد بيانات الجيم المرتبط بحسابك.": "We couldn't find the gym linked to your account.", "تم إلغاء الاشتراك": "Subscription cancelled", "تواصل مع الإدارة لإعادة التفعيل.": "Contact management to reactivate.", "الجيم موقوف": "Gym suspended", "تم إيقاف اشتراك هذا الجيم مؤقتًا. تواصل مع إدارة Gym Prime.": "This gym's subscription has been temporarily suspended. Contact Gym Prime's management.", "انتهى اشتراك الجيم": "Gym subscription ended", "انتهى اشتراك الجيم. جدّد الاشتراك للاستمرار.": "The gym's subscription has ended. Renew it to continue.", "تعذر تحميل الحساب": "Couldn't load the account", "بيانات الدخول غير صحيحة.": "Invalid login details.", "لا يوجد اتصال بالإنترنت.": "No internet connection.", "الاتصال بطيء أو منقطع. تأكد من الإنترنت ثم أعد المحاولة.": "Slow or no connection. Check your internet and retry.", "لا يوجد حساب بهذه البيانات": "No account with these details", "كلمة المرور غير صحيحة": "Incorrect password", "محاولات كثيرة. انتظر قليلًا ثم حاول مرة أخرى.": "Too many attempts. Wait a little, then try again.", "هذا الإيميل مستخدم بالفعل. استخدم إيميلًا آخر.": "This email is already in use. Use another one.", "كلمة المرور ضعيفة. استخدم 8 أحرف وأرقام على الأقل.": "The password is weak. Use at least 8 letters and digits.", "كلمة المرور ضعيفة": "Weak password", "لأسباب أمنية سجّل الدخول من جديد ثم أعد المحاولة.": "For security, sign in again and then retry.", "هذا الرابط غير مضاف في": "This link isn't registered in", "أضفه من": "Add it from", "ليس لديك صلاحية لهذه العملية.": "You don't have permission for this action.", "تعذر الاتصال بقاعدة البيانات. حاول مرة أخرى.": "Couldn't connect to the database. Try again.", "المتصفح منع نافذة جوجل. اسمح بالنوافذ المنبثقة ثم أعد المحاولة.": "The browser blocked the Google window. Allow pop-ups, then retry.", "تسجيل الدخول بجوجل غير مفعّل في": "Google sign-in isn't enabled in", "بعد": "yet", "هذا الإيميل مسجل بطريقة دخول أخرى. ادخل بالإيميل وكلمة المرور.": "This email is registered with another sign-in method. Log in with email and password.", "رقم الموبايل غير صالح. اكتب رقمًا صحيحًا ثم أعد المحاولة.": "Invalid mobile number. Enter a valid one, then retry.", "وصلت للحد الأقصى لإنشاء دخول هذا الرقم. تواصل مع الدعم.": "Reached the limit for creating logins for this number. Contact support.", "جاري تحميل عضويتك…": "Loading your membership…", "العضوية غير موجودة": "Membership not found", "لم نجد بيانات عضويتك. تواصل مع الاستقبال.": "We couldn't find your membership details. Contact reception.", "تعذر تحميل بياناتك": "Couldn't load your details", "العضوية": "Membership", "الدفع": "Payment", "المتبقي في مدة الاشتراك": "Remaining in the subscription period", "إجمالي المدفوع": "Total paid", "المتبقي عليك": "Remaining balance", "تاريخ الانتهاء": "Expiry date", "كود الدخول السريع": "Quick login code", "سجل دخول الجيم": "Gym check-in history", "تم تسجيل الدخول": "Checked in", "لا يوجد سجل دخول بعد": "No check-in history yet", "منتجات وعروض الجيم والكافتيريا": "Gym & cafeteria products and offers", "لا توجد منتجات متاحة حاليًا": "No products available right now", "طرق الدفع المتاحة": "Available payment methods", "المستحق عليك حاليًا": "Currently owed by you", "البيانات": "Details", "بدون اشتراك": "No subscription", "انتهى": "Expired", "ينتهي اليوم": "Expires today", "متبقي": "remaining", "لم يشترك بعد": "Hasn't subscribed yet", "وضع الدعم": "Support mode", "أنت داخل": "You're inside", "كمسؤول النظام": "as system admin", "رجوع للوحة الإدارة": "Back to admin console", "التنقل": "Navigation", "مسؤول النظام": "System admin", "المزيد": "More", "صورة": "Photo", "تعذر قراءة الصورة": "Couldn't read the photo", "تعذر قراءة الصورة. جرّب صورة أخرى.": "Couldn't read the photo. Try another one.", "الصورة كبيرة. اختر صورة أصغر.": "The photo is too large. Choose a smaller one.", "اضغط للاختيار أو اسحب الصورة وأفلتها هنا": "Tap to choose, or drag and drop the photo here", "اختر ملف صورة": "Choose an image file", "الصورة كبيرة جدًا": "The photo is too large", "تعذر ضغط الصورة": "Couldn't compress the photo", "تم تسجيل الخروج تلقائيًا لعدم النشاط": "Signed out automatically due to inactivity", "نتشرف بتجديدك": "We'd be honored by your renewal", "، اشتراكك في": ", your subscription at", "ينتهي بتاريخ": "ends on", "، انتهى اشتراكك في": ", your subscription at", "بتاريخ": "on", "، معك": ", from", "أهلًا": "Hello", "بيانات دخولك لبوابة": "Your login details for the portal of", "بيانات دخولك لنظام": "Your login details for the system of", "بيانات دخولك الجديدة لنظام": "Your new login details for the system of", "نوصيك بتغيير كلمة المرور بعد أول دخول": "We recommend changing the password after the first login", "مرحبًا، أحتاج مساعدة في نظام": "Hello, I need help with the", "جاري تحميل بيانات الجيم…": "Loading gym data…", "تعذر تحميل بيانات الجيم": "Couldn't load the gym's data", "جنيه مصري": "Egyptian pound", "ريال سعودي": "Saudi riyal", "درهم إماراتي": "UAE dirham", "دينار كويتي": "Kuwaiti dinar", "ريال قطري": "Qatari riyal", "دينار بحريني": "Bahraini dinar", "ريال عماني": "Omani rial", "دينار أردني": "Jordanian dinar", "دينار ليبي": "Libyan dinar", "درهم مغربي": "Moroccan dirham", "دولار أمريكي": "US dollar", "يورو": "Euro", "الإعدادات": "Settings", "بصمتي": "My punch", "تسجيل الدخول": "Log in", "عضو ينتهي اشتراكهم خلال 7 أيام.": "members expire within 7 days.", "إلغاء": "Cancel", "حفظ": "Save", "بحث": "Search", "إضافة": "Add", "الجيم": "Gym", "أعد المحاولة": "Retry", "اشتراك جديد": "New subscription", "المدفوع": "Paid", "لوحة التحكم المالية": "Financial dashboard", "مدين (مستحق من الأعضاء)": "Debtors (owed by members)", "دائن (رواتب لم تُصرف)": "Creditors (unpaid salaries)", "الصافي الفعلي (بعد الرواتب)": "Actual net (after payroll)", "الصافي قبل الرواتب": "Net before payroll", "أكبر المدينين (أعضاء عليهم مبالغ)": "Top debtors (members who owe)", "لا يوجد مدينون حاليًا.": "No debtors right now.", "أعلى بنود المصروفات هذا الشهر": "Top expense items this month", "لا توجد مصروفات بعد.": "No expenses yet."};
-I18N["صباح الخير"] = "Good morning"; I18N["مساء الخير"] = "Good evening";
+Object.assign(I18N, {"خاصة": "Premium", "أساسية": "Basic", "متقدمة": "Pro", "النوع": "Type", "الرابط": "Link", "الصورة": "Photo", "الإجمالي": "Total", "تمرينة": "workout", "حاضر الآن": "Present now", "كود QR للعضو": "Member QR code", "جاري التسجيل…": "Registering…", "تجديد الاشتراك": "Renew subscription", "شعار الجيم (رابط https)": "Gym logo (https link)", "مثال: كهرباء، رواتب، صيانة": "e.g. electricity, salaries, maintenance", "راتب:": "Salary:", "تحويل بنكي": "Bank transfer", "تنبيه واتساب": "WhatsApp alert", "تنبيه بالإيميل": "Email alert", "طرق الدفع الظاهرة للأعضاء": "Payment methods shown to members", "بيانات التحويل البنكي (اسم البنك، رقم الحساب / IBAN)": "Bank transfer details (bank, account no. / IBAN)", "لم يضف الجيم تفاصيل التحويل البنكي بعد.": "The gym has not added bank transfer details yet."});
+const I18N_WORD = {"أو": "or", "من": "from", "إلى": "to", "يوم": "day"};
+const _wre = new RegExp("(^|[^\\u0600-\\u06FF])(" + Object.keys(I18N_WORD).join("|") + ")(?![\\u0600-\\u06FF])", "g");
+Object.assign(I18N, {"ابحث عن موظف بالاسم أو الوظيفة أو الإيميل…": "Search staff by name, job or email…", "عرض على الخريطة": "View on map", "تعديل": "Edit", "الإحداثيات": "Coordinates", "حضور": "Check-in", "انصراف": "Check-out", "عدد البصمات:": "Punches:", "لم يسجل في هذا اليوم": "No punch on this day"});
+Object.assign(I18N, {"رفع إيصال الدفع": "Upload payment receipt", "صورة الإيصال": "Receipt photo", "المبلغ المدفوع (اختياري)": "Amount paid (optional)", "إرسال للمحاسب": "Send to accountant", "إيصالاتي": "My receipts", "بانتظار المراجعة": "Pending review", "تم التأكيد": "Confirmed", "مرفوض": "Rejected", "إيصال الدفع": "Payment receipt", "إيصالات الدفع": "Payment receipts", "إيصالات بانتظار المراجعة": "Receipts pending review", "لا توجد إيصالات بعد.": "No receipts yet.", "لا توجد إيصالات.": "No receipts.", "اختر صورة الإيصال أولًا.": "Choose the receipt photo first.", "تم إرسال الإيصال للمراجعة": "Receipt sent for review"});
+I18N["تأكيد"] ??= "Confirm"; I18N["رفض"] ??= "Reject";
+Object.assign(I18N, {"سعر البيع": "Selling price", "سعر الشراء (التكلفة)": "Purchase price (cost)", "لحساب أرباح الستور والكافتيريا.": "Used to calculate store and cafeteria profit.", "أرباح الستور والكافتيريا (هذا الشهر)": "Store & cafeteria profit (this month)", "إجمالي الربح": "Total profit", "مبيعات": "Sales", "تكلفة": "Cost", "بدون سعر شراء:": "No purchase price:", "إضافة حافز": "Add bonus", "إضافة خصم": "Add deduction", "السبب (اختياري)": "Reason (optional)", "+ حافز": "+ Bonus", "− خصم": "− Deduction", "حوافز:": "Bonuses:", "خصومات:": "Deductions:", "الصافي:": "Net:"});
+I18N["المبلغ"] ??= "Amount"; I18N["تم الحفظ"] ??= "Saved"; I18N["اكتب مبلغًا صحيحًا."] ??= "Enter a valid amount.";
+I18N["لا توجد بيانات"] = "No data"; I18N["إضافة صورة"] = "Add photo"; I18N["تم حفظ الصورة"] = "Photo saved"; I18N["صباح الخير"] = "Good morning"; I18N["مساء الخير"] = "Good evening";
 const I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
 let LANG = (() => { try { return localStorage.getItem("gp_lang") === "en" ? "en" : "ar"; } catch { return "ar"; } })();
 const _orig = new WeakMap();
-const trText = t => { let o = t; for (const k of I18N_KEYS) if (o.includes(k)) o = o.split(k).join(I18N[k]); return o; };
+const trText = t => { let o = t; for (const k of I18N_KEYS) if (o.includes(k)) o = o.split(k).join(I18N[k]); return o.replace(_wre, (m, a, w) => a + I18N_WORD[w]).replace(/،/g, ","); };
 function trNode(n) {
   if (n.nodeType === 3) {
     if (!n.nodeValue.trim() || !/[\u0600-\u06FF]/.test(n.nodeValue)) return;
