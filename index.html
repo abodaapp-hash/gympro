@@ -25,6 +25,14 @@
 })();
 </script>
 <meta name="theme-color" content="#EA580C">
+<script>
+/* Offline shell: registration is optional; a missing sw.js never blocks the app. */
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {});
+  });
+}
+</script>
 <script>try{if(localStorage.getItem("gp_theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}</script>
 <script>
 // Gym colour theme: window.__brand("#rrggbb") re-colours the whole app, window.__brand(null) restores the default.
@@ -546,7 +554,7 @@ import {
   initializeFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
   query, where, runTransaction, writeBatch, increment, serverTimestamp, Timestamp,
   deleteField, getCountFromServer, getDocsFromCache, persistentLocalCache, persistentSingleTabManager, persistentMultipleTabManager,
-  terminate, clearIndexedDbPersistence, onSnapshot
+  terminate, clearIndexedDbPersistence, onSnapshot, getDocFromCache
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -691,6 +699,15 @@ const withTimeout = (p, ms = 25000) => Promise.race([
 
 // one automatic retry: a stalled request usually succeeds on the 2nd try (no manual "retry" needed)
 const fast = (fn, ms = 12000) => withTimeout(fn(), ms).catch(() => withTimeout(fn(), ms));
+async function getDocWithCacheFallback(ref0) {
+  try { return await getDoc(ref0); }
+  catch (e) {
+    if (PERSIST) {
+      try { return await getDocFromCache(ref0); } catch {}
+    }
+    throw e;
+  }
+}
 
 async function loadQueries(queries, render) {
   // Same instant-cache-then-refresh pattern as loadCol, generalized to any Query[] (date-range queries included).
@@ -1928,7 +1945,7 @@ function renderOwner() {
           <div class="gsub">${esc(G.profile.name || "")} · ${esc(G.support ? "مسؤول النظام" : (ROLE_LABEL[role()] || ""))}</div>
         </div>
       </div>
-      <div class="hdr-actions">${end && isOwner() ? `<div class="sub-pill">حتى ${fmtDate(end)}</div>` : ""}${refreshBtn()}${supportBtnHtml(true)}</div>
+      <div class="hdr-actions"><span id="gpNetState" class="tag ${navigator.onLine ? "active" : "soon"}" title="حالة الاتصال">${navigator.onLine ? "متصل" : "دون إنترنت"}</span>${end && isOwner() ? `<div class="sub-pill">حتى ${fmtDate(end)}</div>` : ""}${refreshBtn()}${supportBtnHtml(true)}</div>
     </div></header>
     <div class="body">
       <nav class="tabs" aria-label="التنقل">
@@ -2091,6 +2108,23 @@ function wireNotify(main, soon) {
     if (await save()) location.href = `mailto:${m}?subject=${encodeURIComponent("تنبيه تجديد اشتراكات - " + gname)}&body=${encodeURIComponent(text())}`;
   });
 }
+function openDailyReportPrint(data) {
+  const w = window.open("", "_blank");
+  if (!w) return toast("اسمح بفتح نافذة التقرير من المتصفح.");
+  const rows = [
+    ["إيرادات اليوم", money(data.revenue)], ["مصروفات اليوم", money(data.expenses)],
+    ["صافي اليوم", money(data.revenue - data.expenses)], ["الحضور", data.attendance],
+    ["أعضاء جدد", data.newMembers], ["اشتراكات سارية", data.active],
+    ["اشتراكات منتهية", data.expired], ["اشتراكات تنتهي خلال 7 أيام", data.soon]
+  ];
+  w.document.write(`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>التقرير اليومي - ${esc(G.gym.name)}</title>
+  <style>body{font-family:Arial,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.head{background:#ea580c;color:#fff;padding:22px;border-radius:14px}h1{margin:0 0 8px;font-size:24px}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:18px}.card{background:white;border:1px solid #e2e8f0;border-radius:12px;padding:16px}.label{color:#64748b;font-size:13px}.value{font-size:22px;font-weight:bold;margin-top:8px}.net{color:#c2410c}@media print{body{padding:0;background:#fff}.head{print-color-adjust:exact;-webkit-print-color-adjust:exact}.card{break-inside:avoid}}</style>
+  <body><div class="head"><h1>${esc(G.gym.name || "GymPrime")} — التقرير اليومي</h1><div>${esc(fmtDate(new Date()))}</div></div>
+  <div class="grid">${rows.map((r,i)=>`<div class="card"><div class="label">${esc(r[0])}</div><div class="value ${i===2?"net":""}">${esc(r[1])}</div></div>`).join("")}</div>
+  <p style="margin-top:24px;color:#64748b">تم إنشاء التقرير من نظام GymPrime — ${new Date().toLocaleString("ar-EG")}</p>
+  <script>window.onload=function(){setTimeout(function(){window.print()},300)};<\/script></body></html>`);
+  w.document.close();
+}
 function screenHome(main, tok) {
   main.innerHTML = `<p class="muted">جاري التحميل…</p>`;
   const queries = [
@@ -2109,7 +2143,12 @@ function renderHome(main, tok, att, pay, exp) {
   const payments = pay.docs.map(d => d.data());
   const todayRev = sum(payments.filter(p => p.date === t));
   const monthRev = sum(payments);
-  const monthExp = sum(exp.docs.map(d => d.data()));
+  const expenseRows = exp.docs.map(d => d.data());
+  const monthExp = sum(expenseRows);
+  const todayExp = sum(expenseRows.filter(x => x.date === t));
+  const newMembersToday = MEMBERS.filter(m => {
+    const d = toDate(m.createdAt); return d && ymd(d) === t;
+  }).length;
   const states = MEMBERS.map(m => ({ m, st: calcMemberState(m) }));
   const active = states.filter(x => x.st.key === "active" || x.st.key === "soon").length;
   const expired = states.filter(x => x.st.key === "expired").length;
@@ -2150,8 +2189,147 @@ ${notifyPanel(soon)}
       <div class="rows">${owing.length ? owing.slice(0, 10).map(m => memberRowHtml(m, { wa: true })).join("") : `<div class="empty">لا توجد مبالغ متبقية.</div>`}</div>
     </div>
   </div>`;
+  const reportData = { revenue: todayRev, expenses: todayExp, attendance: att.size, newMembers: newMembersToday,
+    active, expired, soon: soon.length };
+  const reportBox = document.createElement("section");
+  reportBox.className = "panel";
+  reportBox.style.marginTop = "14px";
+  reportBox.innerHTML = `<h2>${ico("chart")} التقرير اليومي</h2>
+    <div class="kpi-grid four">
+      <div class="kpi"><div class="kl">الإيرادات</div><div class="kv">${money(todayRev)}</div></div>
+      <div class="kpi"><div class="kl">المصروفات</div><div class="kv">${money(todayExp)}</div></div>
+      <div class="kpi accent"><div class="kl">صافي اليوم</div><div class="kv">${money(todayRev - todayExp)}</div></div>
+      <div class="kpi"><div class="kl">أعضاء جدد</div><div class="kv">${newMembersToday}</div></div>
+    </div>
+    <div class="stat"><span>الحضور اليوم</span><b>${att.size}</b></div>
+    <div class="stat"><span>اشتراكات سارية</span><b>${active}</b></div>
+    <div class="stat"><span>اشتراكات منتهية</span><b>${expired}</b></div>
+    <div class="stat"><span>تنتهي خلال 7 أيام</span><b>${soon.length}</b></div>
+    <button class="btn soft" type="button" id="printDailyReport" style="margin-top:12px">عرض / طباعة التقرير اليومي</button>`;
+  const firstH2 = main.querySelector("h2");
+  const notify = $("#notifyBox", main)?.parentElement;
+  if (notify) notify.insertAdjacentElement("beforebegin", reportBox);
+  else if (firstH2) firstH2.insertAdjacentElement("afterend", reportBox);
+  $("#printDailyReport", reportBox).addEventListener("click", () => openDailyReportPrint(reportData));
   wireOpen(main);
   wireNotify(main, soon);
+}
+
+/* ---------- Excel member import ---------- */
+let _xlsxPromise = null;
+function loadXlsxLibrary() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (_xlsxPromise) return _xlsxPromise;
+  _xlsxPromise = new Promise((resolve, reject) => {
+    const old = document.querySelector('script[data-gp-xlsx]');
+    if (old) { old.addEventListener("load", () => resolve(window.XLSX), { once: true }); old.addEventListener("error", reject, { once: true }); return; }
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+    sc.async = true; sc.dataset.gpXlsx = "1";
+    sc.onload = () => window.XLSX ? resolve(window.XLSX) : reject(new Error("مكتبة Excel لم تعمل."));
+    sc.onerror = () => reject(new Error("تعذر تحميل قارئ Excel. افتح التطبيق بالإنترنت مرة واحدة ثم جرّب."));
+    document.head.appendChild(sc);
+  }).catch(e => { _xlsxPromise = null; throw e; });
+  return _xlsxPromise;
+}
+function excelHeader(v) {
+  return String(v ?? "").trim().toLowerCase().replace(/[ـًٌٍَُِّْٰ]/g, "")
+    .replace(/[\s_\-().:：/\\]+/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي");
+}
+function excelDateValue(v, X) {
+  if (v instanceof Date && !isNaN(v)) return ymd(v);
+  if (typeof v === "number" && X?.SSF?.parse_date_code) {
+    const d = X.SSF.parse_date_code(v);
+    if (d) return `${d.y}-${pad(d.m)}-${pad(d.d)}`;
+  }
+  const raw = String(v ?? "").trim(); if (!raw) return "";
+  let m = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  const d = new Date(raw); return isNaN(d) ? "" : ymd(d);
+}
+function excelPick(row, aliases) {
+  for (const [k, v] of Object.entries(row)) if (aliases.includes(excelHeader(k)) && String(v ?? "").trim() !== "") return v;
+  return "";
+}
+async function previewMembersExcel(file) {
+  const X = await loadXlsxLibrary();
+  const buf = await file.arrayBuffer(), wb = X.read(buf, { type: "array", cellDates: true });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = X.utils.sheet_to_json(ws, { defval: "", raw: true });
+  if (!rows.length) throw new Error("ملف Excel فارغ أو لا يحتوي على صفوف بيانات.");
+  const seen = new Set(MEMBERS.map(m => normPhone(m.phone)).filter(Boolean));
+  const parsed = [], errors = [];
+  rows.forEach((r, i) => {
+    const name = String(excelPick(r, ["الاسم", "اسم العضو", "اسم", "name", "membername"]) || "").trim();
+    if (!name) { errors.push(`السطر ${i + 2}: الاسم غير موجود.`); return; }
+    const phone = String(excelPick(r, ["رقمالهاتف", "رقمالموبايل", "الموبايل", "الهاتف", "phone", "mobile", "phonenumber"]) || "").trim();
+    const phoneKey = normPhone(phone);
+    if (phoneKey && seen.has(phoneKey)) { errors.push(`السطر ${i + 2}: رقم الهاتف مكرر (${phone}).`); return; }
+    if (phoneKey) seen.add(phoneKey);
+    const planRaw = String(excelPick(r, ["الباقة", "نوعالاشتراك", "الاشتراك", "plan", "planname"]) || "").trim();
+    const plan = PLANS.find(p => p.id === planRaw || normName(p.name) === normName(planRaw)) || PLANS[0];
+    if (!plan) { errors.push(`السطر ${i + 2}: لا توجد باقات معرفة في الجيم.`); return; }
+    const start = excelDateValue(excelPick(r, ["تاريخالبداية", "بدايةالاشتراك", "start", "startdate"]), X) || todayStr();
+    const end = excelDateValue(excelPick(r, ["تاريخالنهاية", "نهايةالاشتراك", "end", "enddate"]), X) || (() => { const d = parseYmd(start); d.setDate(d.getDate() + (Number(plan.days) || 30)); return ymd(d); })();
+    const priceRaw = excelPick(r, ["السعر", "قيمةالاشتراك", "price", "amount"]);
+    const paidRaw = excelPick(r, ["المدفوع", "المبلغالمدفوع", "paid"]);
+    const balRaw = excelPick(r, ["المتبقي", "الرصيد", "المستحق", "balance", "remaining"]);
+    const price = priceRaw === "" ? Number(plan.price) || 0 : num(priceRaw);
+    const paid = paidRaw !== "" ? num(paidRaw) : (balRaw !== "" ? Math.max(0, price - num(balRaw)) : 0);
+    const sessionsRaw = excelPick(r, ["عددالتمارين", "التمارين", "sessions", "sessionstotal"]);
+    parsed.push({
+      name, phone, plan, start, end, price, paid: Math.min(price, paid),
+      sessions: Math.max(1, Math.round(num(sessionsRaw) || Number(plan.sessions) || 30))
+    });
+  });
+  if (!parsed.length) throw new Error("لم يتم العثور على أعضاء صالحين. راجع عمود الاسم والباقة.");
+  const ov = openModal(`
+    <div class="modal-h"><b>مراجعة استيراد الأعضاء</b><button class="btn ghost sm" id="excelClose">إغلاق</button></div>
+    <div class="kpi-grid" style="margin-bottom:12px">
+      <div class="kpi"><div class="kl">جاهز للاستيراد</div><div class="kv">${parsed.length}</div></div>
+      <div class="kpi"><div class="kl">مستبعد / أخطاء</div><div class="kv">${errors.length}</div></div>
+    </div>
+    <div class="hint" style="margin-bottom:8px">سيتم إنشاء بيانات العضوية والاشتراك. لن يتم إنشاء حساب دخول للعضو أو تسجيل المبالغ القديمة كإيراد اليوم.</div>
+    ${errors.length ? `<details class="more"><summary>عرض ${errors.length} ملاحظة</summary><div class="msg err">${errors.slice(0,30).map(esc).join("<br>")}</div></details>` : ""}
+    <div class="rows" style="max-height:34vh;overflow:auto">${parsed.slice(0,60).map(x => `<div class="row"><b>${esc(x.name)}</b><div class="meta">${esc(x.phone || "بدون هاتف")} · ${esc(x.plan.name)} · ${esc(x.start)} · ${money(x.price)}</div></div>`).join("")}${parsed.length > 60 ? `<div class="empty">يظهر أول 60 عضوًا في المعاينة.</div>` : ""}</div>
+    <button class="btn" id="confirmExcelImport" style="margin-top:14px">تأكيد استيراد ${parsed.length} عضو</button>`);
+  $("#excelClose", ov).addEventListener("click", closeModal);
+  $("#confirmExcelImport", ov).addEventListener("click", async () => {
+    const btn = $("#confirmExcelImport", ov); btn.disabled = true; btn.textContent = "جاري تجهيز البيانات…";
+    try {
+      const chunks = [];
+      for (let i = 0; i < parsed.length; i += 150) chunks.push(parsed.slice(i, i + 150));
+      let globalIndex = 0;
+      for (const group of chunks) {
+        const batch = writeBatch(db), localAdded = [];
+        group.forEach(x => {
+          const mref = doc(col("members")), sref = doc(col("subscriptions"));
+          const code = String(Date.now() + (++globalIndex));
+          const startDate = Timestamp.fromDate(parseYmd(x.start));
+          const endDate = Timestamp.fromDate(endOfDay(x.end));
+          const balance = Math.max(0, x.price - x.paid);
+          const m = { id: mref.id, name: x.name, phone: x.phone, code, planId: x.plan.id, planName: x.plan.name,
+            planDays: Number(x.plan.days) || 30, startDate, endDate, sessionsTotal: x.sessions, sessionsLeft: x.sessions,
+            balance, createdAt: serverTimestamp() };
+          batch.set(mref, { name: m.name, phone: m.phone, code, planId: m.planId, planName: m.planName,
+            planDays: m.planDays, startDate, endDate, sessionsTotal: x.sessions, sessionsLeft: x.sessions,
+            balance, createdAt: serverTimestamp() });
+          batch.set(sref, { memberId: mref.id, memberName: x.name, planId: x.plan.id, planName: x.plan.name,
+            start: x.start, end: x.end, price: x.price, paid: x.paid, remaining: balance, sessions: x.sessions,
+            createdAt: serverTimestamp(), by: G.uid, imported: true });
+          localAdded.push(m);
+        });
+        // Firestore persistent cache queues these writes while offline. Do not await the server acknowledgement here.
+        const pending = batch.commit();
+        pending.catch(e => toast("تعذرت مزامنة دفعة من الاستيراد: " + errText(e)));
+        MEMBERS.push(...localAdded);
+      }
+      closeModal(); renderOwner();
+      toast(`تم تجهيز ${parsed.length} عضو للحفظ${navigator.onLine ? " على قاعدة البيانات" : " محليًا؛ ستتم المزامنة عند عودة الإنترنت"}.`);
+    } catch (e) { btn.disabled = false; btn.textContent = "إعادة المحاولة"; toast(errText(e)); }
+  });
 }
 
 /* ---------- Members list ---------- */
@@ -2164,7 +2342,16 @@ function screenMembers(main) {
       <option value="expired">منتهي</option><option value="owing">عليه مبلغ</option>
     </select>
   </div>
-  <button class="btn" id="newMember" style="margin-bottom:14px">${ico("userPlus")} عضو جديد</button>
+  <div class="two" style="margin-bottom:14px">
+    <button class="btn" id="newMember">${ico("userPlus")} عضو جديد</button>
+    <button class="btn soft" id="importMembers">${ico("download")} استيراد Excel</button>
+  </div>
+  <div class="panel" style="margin-bottom:14px">
+    <div style="font-weight:700;margin-bottom:4px">إضافة مجموعة أعضاء</div>
+    <div class="hint">ارفع ملف Excel يحتوي على الاسم ورقم الهاتف، ويمكنك إضافة الباقة وتواريخ الاشتراك والسعر والمدفوع. راجع المعاينة قبل الحفظ.</div>
+    <button class="btn ghost sm" id="downloadMemberTemplate" type="button" style="margin-top:10px">تحميل نموذج Excel</button>
+    <input id="membersExcelFile" type="file" accept=".xlsx,.xls,.csv" hidden>
+  </div>
   <div class="rows" id="mList"></div>`;
   $("#flt").value = S.filter;
 
@@ -2191,6 +2378,24 @@ function screenMembers(main) {
   $("#q").addEventListener("input", e => { S.q = e.target.value; draw(); });
   $("#flt").addEventListener("change", e => { S.filter = e.target.value; draw(); });
   $("#newMember").addEventListener("click", () => nav(null, { type: "newMember" }));
+  $("#importMembers").addEventListener("click", () => $("#membersExcelFile").click());
+  $("#downloadMemberTemplate").addEventListener("click", async () => {
+    try {
+      const X = await loadXlsxLibrary();
+      const rows = [
+        ["الاسم", "رقم الهاتف", "الباقة", "تاريخ البداية", "تاريخ النهاية", "السعر", "المدفوع", "المتبقي", "عدد التمارين"],
+        ["أحمد محمد", "01012345678", PLANS[0]?.name || "", todayStr(), "", PLANS[0]?.price || 0, 0, "", PLANS[0]?.sessions || 30]
+      ];
+      const wb = X.utils.book_new(), ws = X.utils.aoa_to_sheet(rows);
+      X.utils.book_append_sheet(wb, ws, "Members");
+      X.writeFile(wb, "GymPrime_Members_Template.xlsx");
+    } catch (e) { toast("تعذر تجهيز نموذج Excel. اتصل بالإنترنت مرة واحدة ثم أعد المحاولة."); }
+  });
+  $("#membersExcelFile").addEventListener("change", async ev => {
+    const file = ev.target.files?.[0]; if (!file) return;
+    try { await previewMembersExcel(file); } catch (e) { toast(e.message || "تعذر قراءة ملف Excel."); }
+    ev.target.value = "";
+  });
   draw();
 }
 
@@ -4847,13 +5052,23 @@ window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); _insta
 window.addEventListener("appinstalled", () => { try { localStorage.setItem("gp_inst", "1"); } catch {} document.getElementById("instHint")?.remove(); });
 if (/iphone|ipad|ipod/i.test(navigator.userAgent)) setTimeout(showInstallHint, 5000);
 
+/* ---------- Network status ---------- */
+function updateNetworkBadge() {
+  const b = document.getElementById("gpNetState");
+  if (!b) return;
+  b.textContent = navigator.onLine ? "متصل" : "دون إنترنت";
+  b.className = "tag " + (navigator.onLine ? "active" : "soon");
+}
+window.addEventListener("online", () => { updateNetworkBadge(); toast("عاد الاتصال بالإنترنت — تتم مزامنة العمليات المحفوظة."); });
+window.addEventListener("offline", () => { updateNetworkBadge(); toast("انقطع الإنترنت — ستظهر البيانات المحفوظة على هذا الجهاز."); });
+
 /* ---------- Session routing ---------- */
 onAuthStateChanged(auth, async user => {
   stopScanner(); destroyCharts(); stopIdle(); stopListeners(); stopBgSync();
   if (!user) { G = null; SUPER = null; return viewLogin(); }
   root.innerHTML = `<div class="loading">جاري التحميل…</div>`;
   try {
-    const uSnap = await fast(() => getDoc(doc(db, "users", user.uid)));
+    const uSnap = await fast(() => getDocWithCacheFallback(doc(db, "users", user.uid)));
     if (!uSnap.exists()) return viewBlocked("الحساب غير مضاف", "هذا الإيميل غير مضاف في أي جيم. اطلب من مدير الجيم إضافتك بنفس الإيميل، أو سجّل الخروج.");
     const profile = uSnap.data();
     if (profile.active !== true) return viewBlocked("الحساب موقوف", "تم إيقاف هذا الحساب. تواصل مع إدارة الجيم.");
@@ -4864,7 +5079,7 @@ onAuthStateChanged(auth, async user => {
       return viewBlocked("صلاحية غير معروفة", "تواصل مع الإدارة.");
     }
 
-    const gSnap = await fast(() => getDoc(doc(db, "gyms", profile.gymId)));
+    const gSnap = await fast(() => getDocWithCacheFallback(doc(db, "gyms", profile.gymId)));
     if (!gSnap.exists()) return viewBlocked("الجيم غير موجود", "لم نجد بيانات الجيم المرتبط بحسابك.");
     const gym = gSnap.data();
     const end = toDate(gym.subscriptionEnd);
