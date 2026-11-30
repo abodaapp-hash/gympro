@@ -26,6 +26,41 @@
 </script>
 <meta name="theme-color" content="#EA580C">
 <script>try{if(localStorage.getItem("gp_theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}</script>
+<script>
+// Gym colour theme: window.__brand("#rrggbb") re-colours the whole app, window.__brand(null) restores the default.
+window.__brand = function (hex) {
+  try {
+    var root = document.documentElement, meta = document.querySelector('meta[name="theme-color"]');
+    var dark = root.getAttribute("data-theme") === "dark";
+    var vars = ["--brand", "--brand-2", "--brand-hover", "--brand-soft", "--brand-border"];
+    if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) {
+      vars.forEach(function (k) { root.style.removeProperty(k); });
+      try { localStorage.removeItem("gp_brand"); } catch (e) {}
+      if (meta) meta.content = dark ? "#0B0F17" : "#EA580C";
+      return;
+    }
+    var r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255;
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, h = 0, s = 0, d = mx - mn;
+    if (d) { s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn); h = mx === r ? ((g - b) / d + (g < b ? 6 : 0)) : mx === g ? ((b - r) / d + 2) : ((r - g) / d + 4); h *= 60; }
+    var H = Math.round(h), S = Math.round(s * 100), L = Math.round(l * 100);
+    var Lb = Math.min(Math.max(L, dark ? 52 : 30), dark ? 70 : 50);       // keep white text readable
+    var hsl = function (hh, ss, ll) { return "hsl(" + hh + "," + Math.max(0, Math.min(100, Math.round(ss))) + "%," + Math.max(0, Math.min(100, Math.round(ll))) + "%)"; };
+    var toHex = function (hh, ss, ll) {
+      ss /= 100; ll /= 100; var a = ss * Math.min(ll, 1 - ll);
+      var f = function (n) { var k = (n + hh / 30) % 12, c = ll - a * Math.max(Math.min(k - 3, 9 - k, 1), -1); return Math.round(255 * c).toString(16).padStart(2, "0"); };
+      return "#" + f(0) + f(8) + f(4);
+    };
+    root.style.setProperty("--brand", hsl(H, S, Lb));
+    root.style.setProperty("--brand-2", hsl(H, S, Lb + 7));
+    root.style.setProperty("--brand-hover", hsl(H, S, Lb - 8));
+    root.style.setProperty("--brand-soft", dark ? hsl(H, S * 0.5, 10) : hsl(H, Math.min(S, 90), 96));
+    root.style.setProperty("--brand-border", dark ? hsl(H, S * 0.6, 25) : hsl(H, S, 80));
+    try { localStorage.setItem("gp_brand", hex); } catch (e) {}
+    if (meta) meta.content = dark ? "#0B0F17" : toHex(H, S, Lb);
+  } catch (e) {}
+};
+try { var __b = localStorage.getItem("gp_brand"); if (__b) window.__brand(__b); } catch (e) {}
+</script>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js">
@@ -47,6 +82,7 @@
     --line: #E2E8F0;
     --brand: #EA580C;
     --brand-hover: #C2410C;
+    --brand-2: #F97316;
     --brand-soft: #FFF7ED;
     --brand-border: #FDBA74;
     --brand-ink: #FFFFFF;
@@ -67,6 +103,7 @@
       --line: #1E293B;
       --brand: #F97316;
       --brand-hover: #FB923C;
+      --brand-2: #FB923C;
       --brand-soft: #271509;
       --brand-border: #7C2D12;
       --brand-ink: #FFFFFF;
@@ -103,7 +140,7 @@
   .mark { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
   .mark .logo-badge {
     width: 54px; height: 54px; border-radius: 16px;
-    background: linear-gradient(135deg, #EA580C, #F97316);
+    background: linear-gradient(135deg, var(--brand), var(--brand-2));
     color: #fff; display: grid; place-items: center;
     box-shadow: 0 8px 20px rgba(234, 88, 12, 0.28);
   }
@@ -188,7 +225,7 @@
   .punch-grid .pin b { color: #15803D; } .punch-grid .pout b { color: #C2410C; }
   .emp-search { margin: 0 0 10px; } .emp-search input { width: 100%; }
   .av-wrap { position: relative; display: inline-block; cursor: pointer; flex: none; }
-  .av-wrap .av-plus { position: absolute; bottom: -2px; inset-inline-end: -2px; width: 20px; height: 20px; border-radius: 50%; background: #F97316; color: #fff; font-weight: 800; font-size: 15px; line-height: 18px; text-align: center; border: 2px solid var(--surface); }
+  .av-wrap .av-plus { position: absolute; bottom: -2px; inset-inline-end: -2px; width: 20px; height: 20px; border-radius: 50%; background: var(--brand-2); color: #fff; font-weight: 800; font-size: 15px; line-height: 18px; text-align: center; border: 2px solid var(--surface); }
   .av-wrap.busy { opacity: .5; pointer-events: none; }
   .mrow > .av-wrap { align-self: center; margin-inline-end: 8px; }
   .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -196,7 +233,7 @@
     background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
     padding: 14px 16px; box-shadow: var(--shadow);
   }
-  .kpi.accent { background: linear-gradient(135deg, #EA580C, #F97316); color: #fff; border: 0; }
+  .kpi.accent { background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: #fff; border: 0; }
   .kpi.accent .kl { color: rgba(255,255,255,0.9); }
   .kpi.big { grid-column: 1 / -1; }
   .kpi.big .kv { color: var(--brand); font-size: 24px; }
@@ -206,7 +243,7 @@
   .meter-box { margin-top: 10px; }
   .meter-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; margin-bottom: 6px; font-weight: 600; }
   .meter-track { width: 100%; height: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-  .meter-fill { height: 100%; background: linear-gradient(90deg, #EA580C, #F97316); border-radius: 999px; transition: width .35s ease; }
+  .meter-fill { height: 100%; background: linear-gradient(90deg, var(--brand), var(--brand-2)); border-radius: 999px; transition: width .35s ease; }
 
   .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
   .row { padding: 13px 16px; border-bottom: 1px solid var(--line); }
@@ -380,11 +417,11 @@
   .sup-mini span { display: none; }
   .pm-opt { display:flex !important; flex-direction:row; align-items:center; justify-content:space-between; gap:12px; width:100%; margin:8px 0; padding:10px 14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); font-weight:600; cursor:pointer; white-space:nowrap; }
   .pm-opt span { flex:1; min-width:0; text-align:start; }
-  .pm-opt input[type=checkbox] { -webkit-appearance:checkbox; appearance:auto; flex:none; width:24px !important; height:24px !important; min-height:0 !important; padding:0 !important; margin:0; accent-color:#F97316; cursor:pointer; }
+  .pm-opt input[type=checkbox] { -webkit-appearance:checkbox; appearance:auto; flex:none; width:24px !important; height:24px !important; min-height:0 !important; padding:0 !important; margin:0; accent-color:var(--brand-2); cursor:pointer; }
   .lang-pair { display:flex; gap:8px; justify-content:flex-end; margin-bottom:12px; direction:ltr; }
-  .lang-pair button { min-width:42px; min-height:42px; border-radius:12px; border:2px solid #F97316; background:var(--surface,#fff); color:#F97316; font-weight:800; font-size:18px; cursor:pointer; font-family:inherit; }
-  .lang-pair button.on { background:#F97316; color:#fff; }
-  .lang-mini { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; border-radius:10px; border:0; background:#F97316; color:#fff; order:-1; flex:none; font-weight:800; font-size:16px; cursor:pointer; }
+  .lang-pair button { min-width:42px; min-height:42px; border-radius:12px; border:2px solid var(--brand-2); background:var(--surface,#fff); color:var(--brand-2); font-weight:800; font-size:18px; cursor:pointer; font-family:inherit; }
+  .lang-pair button.on { background:var(--brand-2); color:#fff; }
+  .lang-mini { display:inline-flex; align-items:center; justify-content:center; min-width:36px; min-height:36px; border-radius:10px; border:0; background:var(--brand-2); color:#fff; order:-1; flex:none; font-weight:800; font-size:16px; cursor:pointer; }
   @media (min-width: 480px) { .sup-mini span { display: inline; } }
   .btn.support-btn { background: #25D366; color: #fff; box-shadow: none; }
   .btn.support-btn:hover:not([disabled]) { background: #1EBE5A; }
@@ -456,6 +493,15 @@
   .fab .ico { width: 26px; height: 26px; }
   @media (min-width: 1024px) { .fab { bottom: 28px; } }
 
+  .rf-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; border-radius: 10px; border: 1px solid var(--brand-border); background: var(--brand-soft); color: var(--brand); flex: none; cursor: pointer; padding: 0; }
+  .rf-btn.spin svg { animation: gpspin .8s linear infinite; }
+  @keyframes gpspin { to { transform: rotate(360deg); } }
+  .th-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .th-sw { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px; border: 2px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .th-sw i { width: 28px; height: 28px; border-radius: 50%; display: block; border: 1px solid rgba(0,0,0,.12); }
+  .th-sw.on { border-color: var(--brand); background: var(--brand-soft); }
+  .th-custom { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+  .th-custom input[type="color"] { width: 44px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; }
   /* ---- v6: never wider than the screen ---- */
   html, body { width: 100%; overflow-x: hidden; overscroll-behavior-x: none; touch-action: pan-y pinch-zoom; }
   #app, .shell, .body, .wrap, main { min-width: 0; max-width: 100%; }
@@ -500,7 +546,7 @@ import {
   initializeFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
   query, where, runTransaction, writeBatch, increment, serverTimestamp, Timestamp,
   deleteField, getCountFromServer, getDocsFromCache, persistentLocalCache, persistentSingleTabManager, persistentMultipleTabManager,
-  terminate, clearIndexedDbPersistence
+  terminate, clearIndexedDbPersistence, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -759,6 +805,7 @@ const Theme = {
     document.documentElement.setAttribute("data-theme", v === "dark" ? "dark" : "light");
     const m = document.querySelector('meta[name="theme-color"]');
     if (m) m.content = v === "dark" ? "#0B0F17" : "#EA580C";
+    try { window.__brand(localStorage.getItem("gp_brand")); } catch {}
   }
 };
 
@@ -1108,25 +1155,29 @@ let softTimer = null;
 function softRefresh() {
   clearTimeout(softTimer);
   softTimer = setTimeout(() => {
-    if (!G || S.sub) return;
+    if (!G || S.sub || document.hidden) return;
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
-    if (["home", "members", "checkin"].includes(S.tab)) renderOwner();
-  }, 350);
+    if (document.querySelector(".modal-ov") || scanner || pScanner) return;
+    if (["home", "members"].includes(S.tab)) renderOwner();
+  }, 600);
 }
-async function loadCol(name, apply) {
-  const c = col(name);
-  if (PERSIST) {
-    try {
-      const cached = await getDocsFromCache(c);
-      if (!cached.empty) {
-        apply(cached);
-        getDocs(c).then(fresh => { apply(fresh); softRefresh(); }).catch(() => {});
-        return;
-      }
-    } catch {}
-  }
-  apply(await fast(() => getDocs(c)));
+// Live listeners: first paint comes from the local cache, then Firestore pushes only what changed.
+const LIVE = new Map();
+function stopListeners() { LIVE.forEach(v => { try { v.un(); } catch {} }); LIVE.clear(); }
+function loadCol(name, apply) {
+  const key = (G?.gymId || "") + "/" + name;
+  if (LIVE.has(key)) return LIVE.get(key).ready;
+  let un = () => {}, first = true, res, rej;
+  const ready = new Promise((a, b) => { res = a; rej = b; });
+  LIVE.set(key, { get un() { return un; }, ready });
+  const done = () => { if (first) { first = false; res(); } };
+  un = onSnapshot(col(name), sn => {
+    apply(sn);
+    if (first) { if (sn.metadata && sn.metadata.fromCache && sn.empty) setTimeout(done, 4000); else done(); }
+    else softRefresh();
+  }, err => { LIVE.delete(key); if (first) { first = false; rej(err); } });
+  return ready;
 }
 
 /* ---------- Passwords ---------- */
@@ -1616,6 +1667,7 @@ function viewBlocked(title, text, retry = false) {
 /* =====================================================================
    MEMBER PORTAL (Firebase Auth session, phone login)
    ===================================================================== */
+let MPROFILE = null;
 async function startMember(uid, profile) {
   const gid = profile.gymId, mid = profile.memberId;
   root.innerHTML = `<div class="loading">جاري تحميل عضويتك…</div>`;
@@ -1631,6 +1683,8 @@ async function startMember(uid, profile) {
     if (!mSnap.exists()) return viewBlocked("العضوية غير موجودة", "لم نجد بيانات عضويتك. تواصل مع الاستقبال.");
     const logs = attSnap.docs.map(d => d.data()).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
     CUR = (pubSnap.exists() && pubSnap.data().currency) || "EGP";
+    MPROFILE = profile;
+    try { window.__brand((pubSnap.exists() && pubSnap.data().theme?.primary) || null); } catch {}
     renderMemberPortal({
       photo: photoSnap.exists() ? (photoSnap.data().data || "") : "",
       gymId: gid,
@@ -1680,7 +1734,7 @@ async function renderMemberPortal(ctx) {
           <div class="gsub">${esc(member.name)} · كود ${esc(member.code)}</div>
         </div>
       </div>
-      <div class="hdr-actions">${supportBtnHtml(true)}<button class="btn ghost sm" id="mOutBtn">${ico("logout", "sm")} خروج</button></div>
+      <div class="hdr-actions">${refreshBtn()}${supportBtnHtml(true)}<button class="btn ghost sm" id="mOutBtn">${ico("logout", "sm")} خروج</button></div>
     </div></header>
 
     <main class="wrap">
@@ -1850,6 +1904,7 @@ function rerender() {
 
 function renderOwner() {
   if (G && ["captain", "employee"].includes(role())) return rerender();
+  try { window.__brand(G?.gym?.theme?.primary || null); } catch {}
   RT++;
   const tok = RT;
   const tabs = tabsForRole();
@@ -1873,7 +1928,7 @@ function renderOwner() {
           <div class="gsub">${esc(G.profile.name || "")} · ${esc(G.support ? "مسؤول النظام" : (ROLE_LABEL[role()] || ""))}</div>
         </div>
       </div>
-      <div class="hdr-actions">${end && isOwner() ? `<div class="sub-pill">حتى ${fmtDate(end)}</div>` : ""}${supportBtnHtml(true)}</div>
+      <div class="hdr-actions">${end && isOwner() ? `<div class="sub-pill">حتى ${fmtDate(end)}</div>` : ""}${refreshBtn()}${supportBtnHtml(true)}</div>
     </div></header>
     <div class="body">
       <nav class="tabs" aria-label="التنقل">
@@ -1896,7 +1951,7 @@ function renderOwner() {
     $$("[data-sheet]", ov).forEach(b => b.addEventListener("click", () => { closeModal(); nav(b.dataset.sheet, null); }));
   });
   const ex = $("#exitSupport");
-  if (ex) ex.addEventListener("click", () => { stopScanner(); destroyCharts(); const p = SUPER?.profile; G = null; if (p) viewAdmin(p); });
+  if (ex) ex.addEventListener("click", () => { stopScanner(); destroyCharts(); stopListeners(); stopBgSync(); const p = SUPER?.profile; G = null; if (p) viewAdmin(p); });
   const main = $("#main");
   if (S.sub) return SUBS[S.sub.type](main, tok);
   return SCREENS[S.tab](main, tok);
@@ -1912,7 +1967,7 @@ function memberRowHtml(m, opts = {}) {
   <div class="mrow" data-id="${esc(m.id)}">
     ${avatarEditHtml(m, PHOTOS.get(m.id))}
     <button class="mmain" data-open="${esc(m.id)}">
-      <div class="name">${esc(m.name)} <span class="tag ${st.key}">${st.label}</span></div>
+      <div class="name">${esc(m.name)} <span class="tag ${st.key}">${st.label}</span>${m.suspended === true ? ` <span class="tag expired">موقوف</span>` : ""}</div>
       <div class="meta">كود ${esc(m.code)} · ${esc(sessionsText(m))} · ${esc(fmtLeftText(st))}${due}</div>
       <div class="meta">آخر دخول: ${esc(fmtDateTime(toDate(m.lastCheckinAt)))}</div>
     </button>
@@ -2201,10 +2256,10 @@ async function provisionMemberLogin(m, password) {
     name: m.name, role: "member", active: true, gymId: G.gymId, gymName: G.gym.name || "",
     memberId: m.id, loginVer: ver, email, createdAt: serverTimestamp(), createdBy: G.uid
   });
-  batch.update(ref("members", m.id), { loginUid: uid, loginVer: ver, loginPhone: phone10 });
+  batch.update(ref("members", m.id), { loginUid: uid, loginVer: ver, loginPhone: phone10, suspended: false });
   if (m.loginUid) batch.update(doc(db, "users", m.loginUid), { active: false });
   await batch.commit();
-  m.loginUid = uid; m.loginVer = ver; m.loginPhone = phone10;
+  m.loginUid = uid; m.loginVer = ver; m.loginPhone = phone10; m.suspended = false; SUSP.set(m.id, false);
 }
 function memberCredDescriptor(m, pass) {
   const link = `${appLink()}?g=${encodeURIComponent(G.gymId)}`;
@@ -2348,7 +2403,7 @@ async function subMember(main, tok) {
       <button class="btn ghost sm" id="cardBtn">${ico("qr", "sm")} كارت PDF</button>
       <button class="btn ghost sm" id="editBtn">${ico("edit", "sm")} تعديل</button>
       <button class="btn soft sm" id="loginBtn">${ico("lock", "sm")} ${hasLogin ? "كلمة مرور جديدة / إعادة إنشاء الدخول" : "إنشاء دخول للعضو"}</button>
-      ${hasLogin ? `<button class="btn ghost sm" id="loginToggle">${ico("shield", "sm")} إيقاف / تفعيل الدخول</button>` : ""}
+      ${hasLogin ? `<button class="btn ghost sm" id="loginToggle">${ico("shield", "sm")} ${m.suspended === true ? "تفعيل دخول العضو" : "إيقاف دخول العضو"}</button>` : ""}
     </div>
   </div>
   <div id="payBox"></div>
@@ -2391,17 +2446,25 @@ async function subMember(main, tok) {
   });
 
   const lt = $("#loginToggle");
-  if (lt) lt.addEventListener("click", async () => {
-    lt.disabled = true;
-    try {
-      const uRef = doc(db, "users", m.loginUid);
-      const s = await getDoc(uRef);
-      const next = !(s.exists() && s.data().active === true);
-      await updateDoc(uRef, { active: next });
-      toast(next ? "تم تفعيل دخول العضو" : "تم إيقاف دخول العضو");
-    } catch (e) { toast(errText(e)); }
-    lt.disabled = false;
-  });
+  if (lt) {
+    // members suspended before this version have no flag on their document: read it once
+    if (m.suspended === undefined) isSuspended(m).then(v => { m.suspended = v; if (document.body.contains(lt)) lt.innerHTML = `${ico("shield", "sm")} ${v ? "تفعيل دخول العضو" : "إيقاف دخول العضو"}`; });
+    lt.addEventListener("click", async () => {
+      lt.disabled = true;
+      try {
+        const uRef = doc(db, "users", m.loginUid);
+        const s0 = await getDoc(uRef);
+        const next = !(s0.exists() && s0.data().active === true);          // next = login active?
+        const batch = writeBatch(db);
+        batch.update(uRef, { active: next });
+        batch.update(ref("members", m.id), { suspended: !next });          // staff scanners read this flag
+        await batch.commit();
+        m.suspended = !next; SUSP.set(m.id, !next);
+        toast(next ? "تم تفعيل دخول العضو" : "تم إيقاف دخول العضو ومنع دخوله للجيم بالباركود");
+        nav(null, { type: "member", id: m.id });
+      } catch (e) { toast(errText(e)); lt.disabled = false; }
+    });
+  }
 
   const payBtn = $("#payBtn");
   if (payBtn) payBtn.addEventListener("click", () => {
@@ -2663,6 +2726,17 @@ async function subCard(main) {
 }
 
 /* ---------- Check-in (instant result + sound + member photo + continuous scan) ---------- */
+const SUSP = new Map();
+async function isSuspended(m) {
+  if (m.suspended === true) return true;
+  if (m.suspended === false || !m.loginUid) return false;
+  if (SUSP.has(m.id)) return SUSP.get(m.id);
+  try {
+    const u = await withTimeout(getDoc(doc(db, "users", m.loginUid)), 4000);
+    const v = u.exists() && u.data().active === false;
+    SUSP.set(m.id, v); return v;
+  } catch { return false; }
+}
 function findMemberFromScan(raw) {
   const txt = String(raw || "").trim();
   if (!txt) return null;
@@ -2774,6 +2848,17 @@ async function doCheckin(raw) {
       if (d && a) a.innerHTML = avatarHtml(m.name, d, "lg");
     });
   };
+
+  if (await isSuspended(m)) {                       // login disabled = member is blocked at the door too
+    Sound.bad();
+    box.innerHTML = resultCard("bad", m, st,
+      `${ico("xCircle", "sm")} الدخول ممنوع — الحساب موقوف`,
+      `<span class="status-chip chip-bad">موقوف</span>`, photo,
+      `<div class="meta" style="margin-top:8px">لم يُسجَّل الحضور. راجع الإدارة.</div><div class="acts"><button class="btn sm" id="goMember">${ico("user", "sm")} فتح ملف العضو</button></div>`);
+    $("#goMember").addEventListener("click", () => nav(null, { type: "member", id: m.id }));
+    loadPhoto();
+    return;
+  }
 
   if (st.key === "expired" || st.key === "none") {
     Sound.bad();
@@ -4065,6 +4150,84 @@ function renderMoney(main, tok, pay, exp) {
 }
 
 /* ---------- Settings ---------- */
+
+/* ---------- Gym colour theme (owner) ---------- */
+const THEME_PRESETS = [["#EA580C", "كلاسيك برتقالي"], ["#DB2777", "نسائي وردي"], ["#DC2626", "كروس فيت أحمر"], ["#2563EB", "لياقة أزرق"], ["#0D9488", "يوغا وسبا"], ["#16A34A", "أخضر طبيعي"], ["#7C3AED", "بريميوم بنفسجي"], ["#CA8A04", "ذهبي"], ["#0F172A", "رياضي داكن"]];
+function themePanelHtml() {
+  const cur = (G.gym.theme && G.gym.theme.primary) || "#EA580C";
+  return `
+  <h2>${ico("image")} ألوان وتصميم الجيم</h2>
+  <div class="panel" id="themeBox">
+    <div class="hint" style="margin:0 0 10px">اختر لون الجيم حسب نشاطه أو شعاره. يظهر لكل الموظفين والأعضاء.</div>
+    <div class="th-grid">${THEME_PRESETS.map(([c, n]) => `<button type="button" class="th-sw ${c.toLowerCase() === cur.toLowerCase() ? "on" : ""}" data-th="${c}"><i style="background:${c}"></i><span>${n}</span></button>`).join("")}</div>
+    <div class="pwrow" style="margin-top:12px">
+      <label class="th-custom"><span>لون مخصص</span><input type="color" id="thCustom" value="${esc(cur.toLowerCase())}" aria-label="لون مخصص"></label>
+      ${G.gym.logoUrl ? `<button type="button" class="btn soft sm" id="thLogo" style="width:auto">${ico("image", "sm")} من لون الشعار</button>` : ""}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:12px"><button type="button" class="btn" id="thSave">${ico("check")} حفظ اللون</button><button type="button" class="btn ghost" id="thReset" style="width:auto">الافتراضي</button></div>
+  </div>`;
+}
+function logoColor(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(); img.crossOrigin = "anonymous";
+    img.onerror = () => reject(new Error("img"));
+    img.onload = () => {
+      try {
+        const n = 48, c = document.createElement("canvas"); c.width = c.height = n;
+        const x = c.getContext("2d"); x.drawImage(img, 0, 0, n, n);
+        const d = x.getImageData(0, 0, n, n).data, bins = {};
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 200) continue;
+          const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const sat = mx ? (mx - mn) / mx : 0, lum = (r + g + b) / 3;
+          if (sat < 0.28 || lum > 235 || lum < 25) continue;                 // ignore white / black / grey
+          const k = (r >> 5) + "-" + (g >> 5) + "-" + (b >> 5), e = bins[k] || (bins[k] = { w: 0, n: 0, r: 0, g: 0, b: 0 });
+          e.w += 1 + sat * 2; e.n++; e.r += r; e.g += g; e.b += b;
+        }
+        const best = Object.values(bins).sort((p, q) => q.w - p.w)[0];
+        if (!best) return reject(new Error("no-color"));
+        const h2 = v => Math.round(v / best.n).toString(16).padStart(2, "0");
+        resolve("#" + h2(best.r) + h2(best.g) + h2(best.b));
+      } catch (e) { reject(e); }
+    };
+    img.src = url;
+  });
+}
+function wireThemePanel(main) {
+  const box = $("#themeBox", main); if (!box) return;
+  let pending = (G.gym.theme && G.gym.theme.primary) || "#EA580C";
+  const preview = c => {
+    pending = c; try { window.__brand(c); } catch {}
+    $$(".th-sw", box).forEach(b => b.classList.toggle("on", b.dataset.th.toLowerCase() === c.toLowerCase()));
+    $("#thCustom", box).value = c.toLowerCase();
+  };
+  $$(".th-sw", box).forEach(b => b.addEventListener("click", () => preview(b.dataset.th)));
+  $("#thCustom", box).addEventListener("input", e => preview(e.target.value));
+  const lb = $("#thLogo", box);
+  if (lb) lb.addEventListener("click", async () => {
+    lb.disabled = true;
+    try { preview(await logoColor(safeImg(G.gym.logoUrl))); toast("تم أخذ اللون من الشعار. اضغط حفظ اللون."); }
+    catch { toast("تعذر قراءة لون الشعار. اختر لونًا من القائمة."); }
+    lb.disabled = false;
+  });
+  $("#thSave", box).addEventListener("click", async ev => {
+    const b = ev.currentTarget; b.disabled = true;
+    try {
+      await setDoc(ref("meta", "public"), { theme: { primary: pending } }, { merge: true });
+      G.gym.theme = { primary: pending }; try { window.__brand(pending); } catch {}
+      toast("تم حفظ ألوان الجيم");
+    } catch (e) { toast(errText(e)); }
+    b.disabled = false;
+  });
+  $("#thReset", box).addEventListener("click", async () => {
+    try {
+      await setDoc(ref("meta", "public"), { theme: deleteField() }, { merge: true });
+      G.gym.theme = null; preview("#EA580C"); try { window.__brand(null); } catch {}
+      toast("تمت العودة للألوان الافتراضية");
+    } catch (e) { toast(errText(e)); }
+  });
+}
+
 function screenSettings(main, tok) {
   const owner = isOwner();
   const cred = S.cred && S.cred.scope === "settings" ? S.cred : null;
@@ -4089,6 +4252,8 @@ function screenSettings(main, tok) {
     <div class="field"><label>طرق الدفع الظاهرة للأعضاء</label>${[["instapay","إنستا باي (InstaPay)"],["vodafone","فودافون كاش"],["orange","أورانج كاش"],["bank","تحويل بنكي"]].map(([k, n]) => `<label class="pm-opt"><span>${n}</span><input type="checkbox" id="cfgShow_${k}" ${(G.gym.payShow || {})[k] !== false ? "checked" : ""}></label>`).join("")}</div>
     <button class="btn" type="submit" id="saveCfgBtn">${ico("check")} حفظ إعدادات الجيم</button>
   </form>
+
+  ${themePanelHtml()}
 
   <h2>${ico("phone")} رابط دخول الأعضاء</h2>
   <div class="panel">
@@ -4170,6 +4335,7 @@ function screenSettings(main, tok) {
     } catch (e) { btn.disabled = false; btn.innerHTML = label; toast(e.message || errText(e)); }
   });
   $("#copyMemberLink").addEventListener("click", () => copyText(memberLink));
+  wireThemePanel(main);
 
   $$("[data-editp]", main).forEach(b => b.addEventListener("click", () => { S.editPlan = b.dataset.editp; renderOwner(); }));
   $$("[data-delp]", main).forEach(b => b.addEventListener("click", async () => {
@@ -4223,19 +4389,51 @@ async function startStaff(uid, profile, gym, gymId, support = false) {
   S.storeTab = "pos"; S.storeCat = "all"; S.cart = []; S.editProd = null;
   root.innerHTML = `<div class="loading">جاري تحميل بيانات الجيم…</div>`;
   // everything loads in parallel; one automatic retry before showing an error
-  const mkJobs = () => {
-    const jobs = [fast(() => getDoc(doc(db, "gyms", gymId, "meta", "public")))
-      .then(s => { if (s.exists()) { G.gym = { ...G.gym, ...s.data() }; CUR = G.gym.currency || "EGP"; } }).catch(() => {})];
-    if (r === "owner" && !support) jobs.push(fast(() => getDoc(ref("meta", "private"))).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
-    if (r === "owner" || r === "reception") jobs.push(loadMembers(), loadPlans(), loadProducts());
-    if (r === "owner") jobs.push(loadEmployees());
-    if (r === "accountant") { jobs.push(loadEmployees().catch(() => {})); jobs.push(loadProducts().catch(() => {})); }
-    return withTimeout(Promise.all(jobs), 20000);
-  };
-  try { await mkJobs().catch(() => mkJobs()); }
+  stopListeners();
+  const mkJobs = () => withTimeout(Promise.all(gymDataJobs()), 20000);
+  try { await mkJobs().catch(() => { stopListeners(); return mkJobs(); }); }
   catch (e) { return viewBlocked("تعذر تحميل بيانات الجيم", errText(e), true); }
   renderOwner();
+  startBgSync();
 }
+function gymDataJobs() {
+  const r = role(), gymId = G.gymId, support = G.support;
+  const jobs = [fast(() => getDoc(doc(db, "gyms", gymId, "meta", "public")))
+    .then(s => { if (s.exists()) { G.gym = { ...G.gym, ...s.data() }; CUR = G.gym.currency || "EGP"; } }).catch(() => {})];
+  if (r === "owner" && !support) jobs.push(fast(() => getDoc(ref("meta", "private"))).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
+  if (r === "owner" || r === "reception") jobs.push(loadMembers(), loadPlans(), loadProducts());
+  if (r === "owner") jobs.push(loadEmployees());
+  if (r === "accountant") { jobs.push(loadEmployees().catch(() => {})); jobs.push(loadProducts().catch(() => {})); }
+  return jobs;
+}
+
+/* ---------- Refresh button + background sync ---------- */
+let bgTimer = null, hiddenAt = 0, _refBusy = false;
+function stopBgSync() { clearInterval(bgTimer); bgTimer = null; }
+function startBgSync() {
+  stopBgSync();
+  bgTimer = setInterval(() => { if (G && !document.hidden && !["captain", "employee"].includes(role())) softRefresh(); }, 90000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (G && hiddenAt && Date.now() - hiddenAt > 60000) softRefresh();
+});
+window.addEventListener("online", () => { if (G) softRefresh(); });
+const refreshBtn = () => `<button type="button" data-refresh class="rf-btn" aria-label="تحديث البيانات">${ico("refresh")}</button>`;
+async function doRefresh() {
+  if (_refBusy) return;
+  _refBusy = true;
+  document.querySelectorAll("[data-refresh]").forEach(b => b.classList.add("spin"));
+  try {
+    if (G && ["captain", "employee"].includes(role())) await startEmployee(G.uid, G.profile, G.gym);
+    else if (G) { stopListeners(); await withTimeout(Promise.all(gymDataJobs()), 20000); renderOwner(); }
+    else if (MPROFILE && auth.currentUser) await startMember(auth.currentUser.uid, MPROFILE);
+    toast("تم تحديث البيانات");
+  } catch (e) { toast(errText(e)); }
+  _refBusy = false;
+  document.querySelectorAll("[data-refresh]").forEach(b => b.classList.remove("spin"));
+}
+document.addEventListener("click", ev => { if (ev.target.closest("[data-refresh]")) doRefresh(); });
 
 /* =====================================================================
    EMPLOYEE APP (cleaner, buffet, security, captain, ... : punch page only)
@@ -4247,13 +4445,14 @@ async function startEmployee(uid, profile, gym) {
     if (s.exists()) pub = s.data();
   } catch {}
   G = { uid, profile, gym: { ...gym, ...pub }, gymId: profile.gymId, support: false };
+  try { window.__brand(G.gym.theme?.primary || null); } catch {}
   RT++;
   const tok = RT;
   root.innerHTML = `
   <div class="shell notabs">
     <header class="oh"><div class="in">
       <div class="brand-box">${gymLogoHtml(G.gym)}<div><div class="gname">${esc(G.gym.name || "الجيم")}</div><div class="gsub">${esc(profile.name || "")}</div></div></div>
-      <div class="hdr-actions">${supportBtnHtml(true)}<button class="btn ghost sm" id="eOut">${ico("logout", "sm")} خروج</button></div>
+      <div class="hdr-actions">${refreshBtn()}${supportBtnHtml(true)}<button class="btn ghost sm" id="eOut">${ico("logout", "sm")} خروج</button></div>
     </div></header>
     <main class="wrap">
       <h2>${ico("mapPin")} بصمة الحضور والانصراف</h2>
@@ -4274,6 +4473,7 @@ async function startEmployee(uid, profile, gym) {
    SUPER ADMIN  (platform owner: sees every gym, can enter any gym in support mode)
    ===================================================================== */
 function viewAdmin(profile) {
+  try { window.__brand(null); } catch {}
   root.innerHTML = `
   <div class="wrap wide">
     <div class="top">
@@ -4561,6 +4761,7 @@ I18N["لا توجد بيانات"] = "No data"; I18N["إضافة صورة"] = "A
 let I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
 Object.assign(I18N, {"مرتبي": "My salary", "الراتب الأساسي": "Base salary", "حوافز": "Bonuses", "خصومات": "Deductions", "صافي الراتب": "Net salary", "تم الصرف": "Paid", "لم يُصرف بعد": "Not paid yet", "لم يحدد المدير راتبك بعد.": "The owner hasn't set your salary yet.", "سجل الشهور": "Months history", "إجمالي ما تم صرفه لك": "Total paid to you", "لا توجد شهور سابقة بعد.": "No previous months yet.", "الباركود": "Barcode", "كاميرا": "Camera", "إيقاف": "Stop", "الكل": "All", "الجيم": "Gym", "بحث باسم المنتج أو الباركود": "Search by product name or barcode", "امسح الباركود أو اكتبه ثم Enter": "Scan or type the barcode then Enter", "امسح باركود لعرض المنتج أو إضافته": "Scan a barcode to find or add a product", "منتج غير مسجل": "Product not registered", "امسح باركود أو اضغط على أي منتج لإضافته للسلة.": "Scan a barcode or tap any product to add it to the cart.", "توريد": "Restock", "تأكيد التوريد": "Confirm restock", "الكمية الموردة": "Quantity received", "سعر شراء القطعة": "Unit purchase price", "المخزون الحالي": "Current stock", "تم التوريد": "Restocked", "قارب على النفاد": "Low stock", "بدون باركود": "No barcode", "حد التنبيه عند انخفاض المخزون": "Low-stock alert level", "المخزون": "Inventory", "عدد المنتجات": "Number of products", "قيمة المخزون بسعر الشراء": "Stock value at cost", "قيمة المخزون بسعر البيع": "Stock value at selling price", "ربح متوقع من المخزون": "Expected profit from stock", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)", "المبيعات حسب الكاشير (هذا الشهر)": "Sales by cashier (this month)", "إرسال رابط تغيير كلمة المرور": "Send password reset link", "كلمة المرور الحالية": "Current password", "تم إرسال رابط تغيير كلمة المرور إلى الإيميل": "Password reset link sent to your e-mail", "إضافة منتج بهذا الباركود": "Add a product with this barcode"});
 Object.assign(I18N, {"ج": "EGP", "ر.س": "SAR", "د.إ": "AED", "د.ك": "KWD", "ر.ق": "QAR", "د.ب": "BHD", "ر.ع": "OMR", "د.أ": "JOD", "د.ل": "LYD", "د.م": "MAD", "التقارير الشهرية والسنوية": "Monthly & yearly reports", "نوع التقرير": "Report type", "شهري": "Monthly", "سنوي": "Yearly", "السنة": "Year", "عرض التقرير": "Show report", "اختر الفترة أولًا.": "Choose the period first.", "التقرير السنوي": "Yearly report", "التقرير الشهري": "Monthly report", "الرواتب المصروفة": "Salaries paid", "مصروفات أخرى (تشمل توريد المخزون)": "Other expenses (incl. stock purchases)", "ربح منتجات الجيم": "Gym products profit", "ربح الكافتيريا": "Cafeteria profit", "اشتراكات جديدة / مجددة": "New / renewed subscriptions", "عدد مرات الحضور": "Check-in count", "أعلى بنود المصروفات": "Top expense items", "التفصيل الشهري": "Monthly breakdown", "تقرير": "Report", "الإيرادات المسجلة": "Recorded revenue", "المصروفات المسجلة (الرواتب تُحسب عند صرفها).": "Recorded expenses (salaries are counted when paid).", "القيمة": "Value", "دائن: مستحق على الجيم للموظفين": "Creditor: owed by the gym to staff", "مدين: مستحق للجيم من الأعضاء": "Debtor: owed to the gym by members", "كشف الرواتب": "Payroll sheet", "حذف هذا البند؟": "Delete this item?", "تم الحذف": "Deleted", "تم حفظ المصروف": "Expense saved", "تم تحميل ملف": "File downloaded", "تم تحميل الملف": "File downloaded", "أرفقه في واتساب أو الإيميل": "Attach it in WhatsApp or e-mail", "تنبيه انتهاء الاشتراك": "Subscription expiry alert", "برجاء التجديد لتفادي توقف الخدمة.": "Please renew to avoid service interruption.", "ربح": "Profit", "لا توجد مبيعات هذا الشهر.": "No sales this month.", "عملية بيع": "sales", "منها آجل": "of which on credit", "منتجات قاربت على النفاد (": "Low-stock products (", "كلمة المرور تظهر هنا مرة واحدة فقط ولا يتم حفظها في أي مكان. انسخها أو أرسلها الآن.": "The password is shown here only once and is not stored anywhere. Copy or send it now.", "لأمان حسابك يتم تغيير كلمة المرور عبر رابط يصلك على الإيميل المسجل:": "For your account's security, the password is changed through a link sent to your registered e-mail:", "لا يوجد إيميل مسجل لهذا الحساب.": "No e-mail is registered for this account.", "اكتب كلمة المرور الحالية.": "Enter your current password.", "كلمة المرور الجديدة مطابقة للحالية.": "The new password is the same as the current one.", "كلمة المرور الحالية غير صحيحة.": "The current password is incorrect.", "الاشتراك:": "Subscription:", "الاشتراك": "Subscription", "للدفع تواصل مع إدارة الجيم مباشرة.": "To pay, please contact the gym management directly.", "تعذر تشغيل الكاميرا. اسمح للمتصفح باستخدامها.": "Couldn't start the camera. Allow the browser to use it.", "ربح القطعة": "Profit per item", "بدون سعر شراء": "No purchase price", "شراء": "Cost", "غير مسجل.": "is not registered.", "هذا الباركود مسجل للمنتج:": "This barcode is registered to product:", "امسح أو اكتب الباركود (اختياري)": "Scan or type the barcode (optional)", "يُسجَّل إجمالي التوريد كمصروف في المالية، ويُحسب متوسط سعر الشراء تلقائيًا.": "The restock total is logged as an expense in finance, and the average purchase price is calculated automatically.", "اكتب كمية صحيحة.": "Enter a valid quantity.", "حافز": "Bonus", "خصم": "Deduction", "تعذر تحميل النظام. تأكد من الإنترنت ثم": "The system failed to load. Check your connection, then", "نسخة ثانوية لإنشاء حسابات الدخول بدون تسجيل خروج المستخدم الحالي": "Secondary instance used to create login accounts without signing out the current user", "ثبّت التطبيق على شاشتك الرئيسية": "Install the app on your home screen", "لتثبيت التطبيق: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»": "To install: tap Share, then “Add to Home Screen”", "تثبيت": "Install", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)"});
+Object.assign(I18N, {"تحديث البيانات": "Refresh data", "تم تحديث البيانات": "Data refreshed", "ألوان وتصميم الجيم": "Gym colors & design", "اختر لون الجيم حسب نشاطه أو شعاره. يظهر لكل الموظفين والأعضاء.": "Choose the gym's color to match its activity or logo. It is shown to all staff and members.", "كلاسيك برتقالي": "Classic orange", "نسائي وردي": "Ladies pink", "كروس فيت أحمر": "CrossFit red", "لياقة أزرق": "Fitness blue", "يوغا وسبا": "Yoga & spa", "أخضر طبيعي": "Natural green", "بريميوم بنفسجي": "Premium purple", "ذهبي": "Gold", "رياضي داكن": "Dark sport", "لون مخصص": "Custom color", "من لون الشعار": "From logo color", "حفظ اللون": "Save color", "الافتراضي": "Default", "تم أخذ اللون من الشعار. اضغط حفظ اللون.": "Color taken from the logo. Tap Save color.", "تعذر قراءة لون الشعار. اختر لونًا من القائمة.": "Couldn't read the logo color. Pick one from the list.", "تم حفظ ألوان الجيم": "Gym colors saved", "تمت العودة للألوان الافتراضية": "Default colors restored", "تفعيل دخول العضو": "Enable member login", "إيقاف دخول العضو": "Disable member login", "تم تفعيل دخول العضو": "Member login enabled", "تم إيقاف دخول العضو ومنع دخوله للجيم بالباركود": "Member login disabled and gym entry by barcode blocked", "الدخول ممنوع — الحساب موقوف": "Entry denied — account suspended", "موقوف": "Suspended", "لم يُسجَّل الحضور. راجع الإدارة.": "Attendance was not recorded. Please see the administration.", "فتح ملف العضو": "Open member profile", "سداد متبقي": "Balance payment", "مبيعات الستور": "Store sales", "عميل نقدي": "Cash customer", "دفعة": "Payment", "تصحيح:": "Correction:", "راتب:": "Salary:", "راتب": "Salary", "جنيه مصري": "Egyptian pound", "ريال سعودي": "Saudi riyal", "درهم إماراتي": "UAE dirham", "دينار كويتي": "Kuwaiti dinar", "ريال قطري": "Qatari riyal", "دينار بحريني": "Bahraini dinar", "ريال عماني": "Omani rial", "دينار أردني": "Jordanian dinar", "دينار ليبي": "Libyan dinar", "درهم مغربي": "Moroccan dirham", "دولار أمريكي": "US dollar", "يورو": "Euro"});
 let LANG = (() => { try { return localStorage.getItem("gp_lang") === "ar" ? "ar" : "en"; } catch { return "en"; } })();
 const _orig = new WeakMap();
 let _keyN = 0;
@@ -4648,7 +4849,7 @@ if (/iphone|ipad|ipod/i.test(navigator.userAgent)) setTimeout(showInstallHint, 5
 
 /* ---------- Session routing ---------- */
 onAuthStateChanged(auth, async user => {
-  stopScanner(); destroyCharts(); stopIdle();
+  stopScanner(); destroyCharts(); stopIdle(); stopListeners(); stopBgSync();
   if (!user) { G = null; SUPER = null; return viewLogin(); }
   root.innerHTML = `<div class="loading">جاري التحميل…</div>`;
   try {
