@@ -72,6 +72,7 @@ try { var __b = localStorage.getItem("gp_brand"); if (__b) window.__brand(__b); 
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
 <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root {
     color-scheme: light;
@@ -523,15 +524,55 @@ try { var __b = localStorage.getItem("gp_brand"); if (__b) window.__brand(__b); 
   .sal-month .sm { font-size: 12.5px; color: var(--muted); }
   .sal-paid { color: var(--ok); font-weight: 700; }
   .sal-unpaid { color: var(--warn); font-weight: 700; }
+
+  #gpOfflineBanner { position: fixed; z-index: 9999; top: max(8px, env(safe-area-inset-top)); left: 10px; right: 10px; margin: auto; max-width: 760px; padding: 10px 14px; border-radius: 12px; background: #92400E; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.22); font-size: 13px; font-weight: 600; text-align: center; }
+  #gpOfflineBanner[hidden] { display: none !important; }
+  .gp-no-print { }
+  @media print {
+    @page { margin: 12mm; }
+    body.gp-printing * { visibility: hidden !important; }
+    body.gp-printing #gpDailyReport, body.gp-printing #gpDailyReport * { visibility: visible !important; }
+    body.gp-printing #gpDailyReport { position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; max-width: none !important; margin: 0 !important; box-shadow: none !important; }
+    body.gp-printing .gp-no-print { display: none !important; }
+    body.gp-printing #gpDailyReport .panel { break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
 <div id="app"><div class="loading" data-boot>جاري التحميل…</div></div>
+<div id="gpOfflineBanner" role="status" aria-live="polite" hidden></div>
+<script>
+(function () {
+  var box = document.getElementById('gpOfflineBanner');
+  function update() {
+    if (!box) return;
+    var offline = !navigator.onLine;
+    box.hidden = !offline;
+    box.textContent = offline
+      ? 'أنت تعمل دون إنترنت — البيانات المحفوظة على هذا الجهاز متاحة، والعمليات المدعومة ستتم مزامنتها عند عودة الاتصال.'
+      : '';
+  }
+  window.addEventListener('online', update);
+  window.addEventListener('offline', update);
+  update();
+})();
+</script>
 <script>
 setTimeout(function () {
   var b = document.querySelector("[data-boot]");
   if (b) b.innerHTML = "تعذر تحميل النظام. تأكد من الإنترنت ثم <button onclick=\"location.reload()\" style=\"font:inherit;padding:8px 14px;border-radius:8px;border:1px solid currentColor;background:none;color:inherit;margin-inline-start:8px\">أعد التحميل</button>";
 }, 15000);
+</script>
+<script>
+// Install the same-origin offline app shell. The worker caches the app and its static JS dependencies.
+(function () {
+  if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (e) {
+      console.warn('GymPrime offline worker could not be registered:', e);
+    });
+  });
+})();
 </script>
 
 <script type="module">
@@ -691,6 +732,35 @@ const withTimeout = (p, ms = 25000) => Promise.race([
 
 // one automatic retry: a stalled request usually succeeds on the 2nd try (no manual "retry" needed)
 const fast = (fn, ms = 12000) => withTimeout(fn(), ms).catch(() => withTimeout(fn(), ms));
+// Firestore persists queued writes in IndexedDB. Do not leave the UI waiting for
+// the server while offline; report late permission/sync failures to the user.
+async function commitBatch(batch, timeoutMs = 7000) {
+  const write = batch.commit();
+  const settled = write.then(() => ({ queued: false }), error => ({ error }));
+  if (!navigator.onLine) {
+    settled.then(result => { if (result.error) toast('فشلت مزامنة عملية محفوظة: ' + errText(result.error)); });
+    return { queued: true };
+  }
+  const result = await Promise.race([
+    settled,
+    new Promise(resolve => setTimeout(() => resolve({ queued: true }), timeoutMs))
+  ]);
+  if (result.error) throw result.error;
+  if (result.queued) settled.then(late => { if (late.error) toast('فشلت مزامنة عملية محفوظة: ' + errText(late.error)); });
+  return result;
+}
+function nextLocalMemberCode(used) {
+  const taken = used || new Set(MEMBERS.map(m => String(m.code || '')));
+  let code = '';
+  for (let i = 0; i < 30; i++) {
+    const bytes = new Uint32Array(1);
+    if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else bytes[0] = Math.floor(Math.random() * 0xffffffff);
+    code = String(10000000 + (bytes[0] % 90000000));
+    if (!taken.has(code)) { taken.add(code); return code; }
+  }
+  return String(Date.now()).slice(-8);
+}
 
 async function loadQueries(queries, render) {
   // Same instant-cache-then-refresh pattern as loadCol, generalized to any Query[] (date-range queries included).
@@ -2123,8 +2193,22 @@ function renderHome(main, tok, att, pay, exp) {
     expired: { title: "منتهي", rows: states.filter(x => x.st.key === "expired").map(mrow) }
   });
 
+  const todayExpenses = sum(exp.docs.map(d => d.data()).filter(x => x.date === t));
+  const todayNet = todayRev - todayExpenses;
+  const todayPayments = payments.filter(p => p.date === t);
+  const todayExpenseRows = exp.docs.map(d => d.data()).filter(x => x.date === t);
+  const todayAttendance = att.docs.map(d => d.data());
+  const todayNewMembers = MEMBERS.filter(m => {
+    const d = toDate(m.createdAt);
+    return d && `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}` === t;
+  });
   main.innerHTML = `
-  <h2>${ico("trendingUp")} ملخص اليوم</h2>
+  <div id="gpDailyReport">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <h2>${ico("trendingUp")} التقرير اليومي · ${esc(t)}</h2>
+    <button class="btn soft gp-no-print" type="button" id="gpPrintDailyReport">${ico("download", "sm")} طباعة / حفظ PDF</button>
+  </div>
+  <div class="kpi-grid four">
   <div class="kpi-grid four">
     <div class="kpi accent" data-k="rev"><div class="kl">${ico("wallet", "sm")} إيراد اليوم</div><div class="kv">${money(todayRev)}</div></div>
     <div class="kpi" data-k="att"><div class="kl">${ico("qr", "sm")} حضور اليوم</div><div class="kv">${att.size}</div></div>
@@ -2137,6 +2221,19 @@ function renderHome(main, tok, att, pay, exp) {
     <div class="stat"><span>${ico("trendingUp", "sm")} الإيرادات</span><b>${money(monthRev)}</b></div>
     <div class="stat"><span>${ico("trendingDown", "sm")} المصروفات</span><b>${money(monthExp)}</b></div>
     <div class="stat big"><span>${ico("wallet", "sm")} الصافي</span><b>${money(monthRev - monthExp)}</b></div>
+  </div>
+  <div class="panel" style="margin-top:12px">
+    <h3 style="margin:0 0 10px">ملخص حركة اليوم</h3>
+    <div class="stat"><span>إيرادات اليوم</span><b>${money(todayRev)}</b></div>
+    <div class="stat"><span>مصروفات اليوم</span><b>${money(todayExpenses)}</b></div>
+    <div class="stat big"><span>صافي اليوم</span><b>${money(todayNet)}</b></div>
+    <div class="stat"><span>أعضاء جدد اليوم</span><b>${todayNewMembers.length}</b></div>
+    <div class="stat"><span>عدد عمليات التحصيل</span><b>${todayPayments.length}</b></div>
+    <div class="stat"><span>عدد الحضور</span><b>${todayAttendance.length}</b></div>
+    <div style="margin-top:12px"><b>التحصيلات</b>${todayPayments.length ? todayPayments.map(p => `<div class="stat"><span>${esc(p.memberName || p.name || p.note || 'تحصيل')}</span><b>${money(p.amount)}</b></div>`).join('') : `<div class="hint">لا توجد تحصيلات اليوم.</div>`}</div>
+    <div style="margin-top:12px"><b>المصروفات</b>${todayExpenseRows.length ? todayExpenseRows.map(x => `<div class="stat"><span>${esc(x.title || 'مصروف')}</span><b>${money(x.amount)}</b></div>`).join('') : `<div class="hint">لا توجد مصروفات اليوم.</div>`}</div>
+    <div style="margin-top:12px"><b>الحضور اليوم</b>${todayAttendance.length ? todayAttendance.slice(0,100).map(a => `<div class="stat"><span>${esc(a.memberName || a.name || (MEMBERS.find(m => m.id === a.memberId) || {}).name || 'عضو')}</span><b>${esc(a.time || a.date || '')}</b></div>`).join('') : `<div class="hint">لا يوجد حضور مسجل اليوم.</div>`}</div>
+  </div>
   </div>
 
 ${notifyPanel(soon)}
@@ -2152,6 +2249,85 @@ ${notifyPanel(soon)}
   </div>`;
   wireOpen(main);
   wireNotify(main, soon);
+  $("#gpPrintDailyReport", main)?.addEventListener("click", () => {
+    document.body.classList.add("gp-printing");
+    const cleanup = () => document.body.classList.remove("gp-printing");
+    window.addEventListener("afterprint", cleanup, { once: true });
+    setTimeout(() => { window.print(); setTimeout(cleanup, 1200); }, 80);
+  });
+}
+
+/* ---------- Bulk member import from Excel ---------- */
+function downloadMembersExcelTemplate() {
+  if (!window.XLSX) return toast("مكتبة Excel لم تكتمل. أعد تحميل الصفحة.");
+  const rows = [["name", "phone", "email", "planName", "startDate", "endDate", "planDays", "sessionsTotal", "sessionsLeft", "price", "paid", "paidToday", "balance"],
+    ["Ahmed Mohamed", "01012345678", "ahmed@example.com", PLANS[0]?.name || "Monthly", todayStr(), "", PLANS[0]?.days || 30, PLANS[0]?.sessions || 30, PLANS[0]?.sessions || 30, PLANS[0]?.price || 500, 300, 0, ""]];
+  const ws = XLSX.utils.aoa_to_sheet(rows); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Members"); XLSX.writeFile(wb, "GymPrime_Members_Template.xlsx");
+}
+function excelCellDate(v) {
+  if (v instanceof Date && !isNaN(v)) return v;
+  if (typeof v === "number" && window.XLSX?.SSF) { const d = XLSX.SSF.parse_date_code(v); if (d) return new Date(d.y,d.m-1,d.d); }
+  if (typeof v === "string" && v.trim()) { const z=v.trim(); let m=z.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/); if(m)return new Date(+m[1],+m[2]-1,+m[3]); m=z.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/); if(m)return new Date(+m[3],+m[2]-1,+m[1]); const d=new Date(z); if(!isNaN(d))return d; }
+  return null;
+}
+function importHeaderKey(v) {
+  const x=String(v??"").trim().toLowerCase().replace(/[\s_\-]+/g,"");
+  const map={name:"name",fullname:"name",membername:"name",الاسم:"name",اسمالعضو:"name",phone:"phone",mobile:"phone",phonenumber:"phone",رقمالهاتف:"phone",رقمالموبايل:"phone",موبايل:"phone",email:"email",البريدالالكتروني:"email",plan:"planName",planname:"planName",subscription:"planName",الباقة:"planName",الاشتراك:"planName",start:"startDate",startdate:"startDate",تاريخالبداية:"startDate",تاريخالاشتراك:"startDate",end:"endDate",enddate:"endDate",تاريخالانتهاء:"endDate",تاريخالنهاية:"endDate",plandays:"planDays",duration:"planDays",المدة:"planDays",sessions:"sessionsTotal",sessionstotal:"sessionsTotal",عددالتمارين:"sessionsTotal",sessionsleft:"sessionsLeft",المتبقيمنالتمارين:"sessionsLeft",price:"price",amount:"price",السعر:"price",قيمةالاشتراك:"price",paid:"paid",payment:"paid",المدفوع:"paid",paidtoday:"paidToday",مدفوعاليوم:"paidToday",balance:"balance",remaining:"balance",المتبقي:"balance"}; return map[x]||x;
+}
+function wireMemberExcelImport(main) {
+  const file=$("#membersExcelFile",main), preview=$("#membersImportPreview",main);
+  $("#downloadMembersTemplate",main)?.addEventListener("click",downloadMembersExcelTemplate);
+  $("#importMembersBtn",main)?.addEventListener("click",()=>file.click());
+  file?.addEventListener("change",async()=>{
+    const f=file.files?.[0]; if(!f)return;
+    try {
+      if(!window.XLSX)throw new Error("مكتبة Excel غير متاحة. أعد تحميل الصفحة.");
+      const wb=XLSX.read(await f.arrayBuffer(),{type:"array",cellDates:true}), ws=wb.Sheets[wb.SheetNames[0]];
+      if(!ws)throw new Error("الملف لا يحتوي على ورقة بيانات.");
+      const raw=XLSX.utils.sheet_to_json(ws,{defval:"",raw:true}); if(!raw.length)throw new Error("لا توجد بيانات في الملف.");
+      const rows=raw.map((r,i)=>{const o={};Object.entries(r).forEach(([k,v])=>o[importHeaderKey(k)]=v);return{row:i+2,...o};});
+      const seen=new Set(), prepared=rows.map(r=>{
+        const name=String(r.name||"").trim(),phone=String(r.phone||"").trim(),pk=normPhone(phone),planName=String(r.planName||"").trim(),plan=PLANS.find(p=>normName(p.name)===normName(planName));
+        const start=excelCellDate(r.startDate)||new Date(),days=Math.max(1,Math.round(Number(r.planDays)||Number(plan?.days)||30)),end=excelCellDate(r.endDate)||new Date(start.getTime()+days*DAY);
+        const price=Math.max(0,Number(r.price)||Number(plan?.price)||0),paid=Math.max(0,Number(r.paid)||0),paidToday=Math.max(0,Number(r.paidToday)||0),balance=r.balance===""||r.balance===undefined?Math.max(0,price-paid):Number(r.balance);
+        const duplicate=!!pk&&(seen.has(pk)||MEMBERS.some(m=>normPhone(m.phone)===pk));if(pk)seen.add(pk);
+        const errors=[];if(!name)errors.push("الاسم مطلوب");if(!Number.isFinite(balance))errors.push("المتبقي غير صحيح");if(paid>price&&price>0)errors.push("المدفوع أكبر من قيمة الاشتراك");if(paidToday>price)errors.push("مدفوع اليوم أكبر من قيمة الاشتراك");if(duplicate)errors.push("رقم مكرر أو مسجل مسبقًا");
+        return{...r,name,phone,planName:planName||plan?.name||"",plan,start,end,days,price,paid,paidToday,balance:Number.isFinite(balance)?balance:0,sessionsTotal:Math.max(0,Math.round(Number(r.sessionsTotal)||Number(plan?.sessions)||30)),sessionsLeft:Math.max(0,Math.round(Number(r.sessionsLeft)||Number(plan?.sessions)||30)),errors};
+      });
+      const valid=prepared.filter(x=>!x.errors.length);
+      preview.innerHTML=`<div class="panel" style="margin:12px 0"><div class="stat"><span>عدد الصفوف</span><b>${prepared.length}</b></div><div class="stat"><span>جاهز للاستيراد</span><b style="color:var(--ok)">${valid.length}</b></div><div class="stat"><span>يحتاج مراجعة</span><b style="color:var(--danger)">${prepared.length-valid.length}</b></div><div style="overflow:auto;max-height:280px;margin:10px 0"><table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr><th>السطر</th><th>الاسم</th><th>الموبايل</th><th>الباقة</th><th>المتبقي</th><th>الحالة</th></tr></thead><tbody>${prepared.slice(0,100).map(x=>`<tr><td>${x.row}</td><td>${esc(x.name||"—")}</td><td dir="ltr">${esc(x.phone||"—")}</td><td>${esc(x.planName||"—")}</td><td>${money(x.balance)}</td><td>${x.errors.length?`<span style="color:var(--danger)">${esc(x.errors.join("، "))}</span>`:`<span style="color:var(--ok)">جاهز</span>`}</td></tr>`).join("")}</tbody></table></div><div class="hint">تظهر أول 100 صف في المعاينة، ويشمل الاستيراد جميع الصفوف الصالحة.</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" id="confirmMembersImport" ${valid.length?"":"disabled"}>تأكيد استيراد ${valid.length} عضو</button><button class="btn ghost" type="button" id="cancelMembersImport">إلغاء</button></div><div id="membersImportStatus" class="hint" style="margin-top:8px"></div></div>`;
+      $("#cancelMembersImport",preview).onclick=()=>{preview.innerHTML="";file.value="";};
+      $("#confirmMembersImport",preview).onclick=async ev=>{
+        const btn=ev.currentTarget,status=$("#membersImportStatus",preview);btn.disabled=true;status.textContent="جاري الاستيراد… لا تغلق الصفحة.";
+        try{
+          let firstCode = null;
+          if (navigator.onLine) {
+            try {
+              const counterRef=ref("meta","counters");
+              await withTimeout(runTransaction(db,async tx=>{const c=await tx.get(counterRef);firstCode=(c.exists()&&Number(c.data().member)||1000)+1;tx.set(counterRef,{member:firstCode+valid.length-1},{merge:true});}),6000);
+            } catch { firstCode = null; }
+          }
+          const usedCodes = new Set(MEMBERS.map(m => String(m.code || '')));
+          const importCodes = valid.map((x,i) => firstCode === null ? nextLocalMemberCode(usedCodes) : String(firstCode+i));
+          for(let offset=0;offset<valid.length;offset+=140){const batch=writeBatch(db),chunk=valid.slice(offset,offset+140);chunk.forEach((x,j)=>{
+            const mr=doc(col("members")),sr=doc(col("subscriptions")),pr=doc(col("payments")),code=importCodes[offset+j];
+            const st=Timestamp.fromDate(new Date(x.start.getFullYear(),x.start.getMonth(),x.start.getDate())),et=Timestamp.fromDate(new Date(x.end.getFullYear(),x.end.getMonth(),x.end.getDate()));
+            batch.set(mr,{name:x.name,phone:x.phone,code,...(x.email?{email:String(x.email).trim()}:{}),...(x.plan?.id?{planId:x.plan.id}:{}),planName:x.planName,planDays:x.days,startDate:st,endDate:et,sessionsTotal:x.sessionsTotal,sessionsLeft:x.sessionsLeft,balance:x.balance,createdAt:serverTimestamp(),importedFromExcel:true});
+            batch.set(sr,{memberId:mr.id,memberName:x.name,...(x.plan?.id?{planId:x.plan.id}:{}),planName:x.planName,start:ymd(x.start),end:ymd(x.end),price:x.price,paid:x.paid,remaining:x.balance,sessions:x.sessionsTotal,createdAt:serverTimestamp(),by:G.uid,source:"excel_import"});
+            if(x.paidToday>0)batch.set(pr,{memberId:mr.id,memberName:x.name,amount:x.paidToday,date:todayStr(),type:"subscription",note:"تحصيل وقت استيراد Excel",ts:serverTimestamp(),by:G.uid,source:"excel_import_today"});
+          });
+          const commitResult = await commitBatch(batch);
+          status.textContent = commitResult.queued
+            ? `تم حفظ ${Math.min(offset+chunk.length,valid.length)} من ${valid.length} على الجهاز، وستتم المزامنة عند عودة الإنترنت…`
+            : `تم استيراد ${Math.min(offset+chunk.length,valid.length)} من ${valid.length}…`;
+          }
+          if (navigator.onLine) await loadMembers();
+          else await new Promise(resolve => setTimeout(resolve, 350)); // allow Firestore's local snapshot to refresh the member list
+          toast(navigator.onLine ? `تم استيراد ${valid.length} عضو` : `تم حفظ ${valid.length} عضو محليًا وسيتم رفعهم عند عودة الإنترنت`);preview.innerHTML="";file.value="";renderOwner();
+        }catch(err){status.textContent="تعذر إكمال الاستيراد: "+errText(err);btn.disabled=false;}
+      };
+    }catch(e){preview.innerHTML=`<div class="msg err">${esc(e.message||errText(e))}</div>`;}file.value="";
+  });
 }
 
 /* ---------- Members list ---------- */
@@ -2164,7 +2340,14 @@ function screenMembers(main) {
       <option value="expired">منتهي</option><option value="owing">عليه مبلغ</option>
     </select>
   </div>
-  <button class="btn" id="newMember" style="margin-bottom:14px">${ico("userPlus")} عضو جديد</button>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+    <button class="btn" id="newMember">${ico("userPlus")} عضو جديد</button>
+    <button class="btn soft" id="importMembersBtn">${ico("download", "sm")} استيراد أعضاء من Excel</button>
+    <button class="btn ghost" id="downloadMembersTemplate">${ico("download", "sm")} تحميل نموذج Excel</button>
+    <input id="membersExcelFile" type="file" accept=".xlsx,.xls,.csv" hidden>
+  </div>
+  <div class="hint" style="margin:-4px 0 12px">يمكن تجهيز الاستيراد دون إنترنت بعد فتح التطبيق مسبقًا. عند الاستيراد دون اتصال تُحفظ البيانات محليًا وتنتظر المزامنة؛ لا تسجّل خروجك ولا تمسح بيانات المتصفح قبل عودة الإنترنت.</div>
+  <div id="membersImportPreview"></div>
   <div class="rows" id="mList"></div>`;
   $("#flt").value = S.filter;
 
@@ -2191,6 +2374,7 @@ function screenMembers(main) {
   $("#q").addEventListener("input", e => { S.q = e.target.value; draw(); });
   $("#flt").addEventListener("change", e => { S.filter = e.target.value; draw(); });
   $("#newMember").addEventListener("click", () => nav(null, { type: "newMember" }));
+  wireMemberExcelImport(main);
   draw();
 }
 
@@ -2258,7 +2442,7 @@ async function provisionMemberLogin(m, password) {
   });
   batch.update(ref("members", m.id), { loginUid: uid, loginVer: ver, loginPhone: phone10, suspended: false });
   if (m.loginUid) batch.update(doc(db, "users", m.loginUid), { active: false });
-  await batch.commit();
+  await commitBatch(batch);
   m.loginUid = uid; m.loginVer = ver; m.loginPhone = phone10; m.suspended = false; SUSP.set(m.id, false);
 }
 function memberCredDescriptor(m, pass) {
@@ -2313,35 +2497,42 @@ function subNewMember(main) {
     const btn = $("#msave"); btn.disabled = true; btn.textContent = "جاري الحفظ…";
     msg("");
     try {
-      const counterRef = ref("meta", "counters");
       const memberRef = doc(col("members"));
       const subRef = doc(col("subscriptions"));
       const payRef = doc(col("payments"));
       let code = "";
-      await runTransaction(db, async tx => {
-        const c = await tx.get(counterRef);
-        const next = (c.exists() && c.data().member ? c.data().member : 1000) + 1;
-        code = String(next);
-        tx.set(counterRef, { member: next }, { merge: true });
-        tx.set(memberRef, {
-          name, phone, code,
-          planId: f.plan.id, planName: f.plan.name, planDays: Number(f.plan.days) || 30,
-          startDate: f.startTs, endDate: Timestamp.fromDate(f.end),
-          sessionsTotal: f.sessions, sessionsLeft: f.sessions,
-          balance: f.price - f.paid, createdAt: serverTimestamp()
-        });
-        tx.set(subRef, {
-          memberId: memberRef.id, memberName: name, planId: f.plan.id, planName: f.plan.name,
-          start: f.start, end: ymd(f.end), price: f.price, paid: f.paid, remaining: f.price - f.paid,
-          sessions: f.sessions, createdAt: serverTimestamp(), by: G.uid
-        });
-        if (f.paid > 0) {
-          tx.set(payRef, {
-            memberId: memberRef.id, memberName: name, amount: f.paid, date: todayStr(),
-            type: "subscription", note: f.plan.name, ts: serverTimestamp(), by: G.uid
-          });
-        }
+      if (navigator.onLine) {
+        try {
+          const counterRef = ref("meta", "counters");
+          await withTimeout(runTransaction(db, async tx => {
+            const c = await tx.get(counterRef);
+            const next = (c.exists() && c.data().member ? c.data().member : 1000) + 1;
+            code = String(next);
+            tx.set(counterRef, { member: next }, { merge: true });
+          }), 6000);
+        } catch { code = ""; }
+      }
+      if (!code) code = nextLocalMemberCode();
+      const memberBatch = writeBatch(db);
+      memberBatch.set(memberRef, {
+        name, phone, code,
+        planId: f.plan.id, planName: f.plan.name, planDays: Number(f.plan.days) || 30,
+        startDate: f.startTs, endDate: Timestamp.fromDate(f.end),
+        sessionsTotal: f.sessions, sessionsLeft: f.sessions,
+        balance: f.price - f.paid, createdAt: serverTimestamp()
       });
+      memberBatch.set(subRef, {
+        memberId: memberRef.id, memberName: name, planId: f.plan.id, planName: f.plan.name,
+        start: f.start, end: ymd(f.end), price: f.price, paid: f.paid, remaining: f.price - f.paid,
+        sessions: f.sessions, createdAt: serverTimestamp(), by: G.uid
+      });
+      if (f.paid > 0) {
+        memberBatch.set(payRef, {
+          memberId: memberRef.id, memberName: name, amount: f.paid, date: todayStr(),
+          type: "subscription", note: f.plan.name, ts: serverTimestamp(), by: G.uid
+        });
+      }
+      const memberSaveResult = await commitBatch(memberBatch);
       const newM = {
         id: memberRef.id, name, phone, code,
         planId: f.plan.id, planName: f.plan.name, planDays: Number(f.plan.days) || 30,
@@ -2350,18 +2541,24 @@ function subNewMember(main) {
       };
       MEMBERS.push(newM);
       if (photoPick.file) {
-        try { await saveMemberPhoto(memberRef.id, photoPick.file); }
-        catch (e) { toast("تم حفظ العضو لكن تعذر حفظ الصورة: " + (e.message || errText(e))); }
-      }
-      if (password) {
-        try {
-          await provisionMemberLogin(newM, password);
-          S.cred = memberCredDescriptor(newM, password);
-        } catch (e) {
-          toast("تم حفظ العضو لكن تعذر إنشاء الدخول: " + errText(e));
+        if (!navigator.onLine) toast("تم حفظ العضو محليًا؛ أضف الصورة بعد عودة الإنترنت.");
+        else {
+          try { await saveMemberPhoto(memberRef.id, photoPick.file); }
+          catch (e) { toast("تم حفظ العضو لكن تعذر حفظ الصورة: " + (e.message || errText(e))); }
         }
       }
-      toast(`تم حفظ ${name} — كود ${code}`);
+      if (password) {
+        if (!navigator.onLine) toast("تم حفظ العضو محليًا؛ إنشاء كلمة الدخول يحتاج الإنترنت وسيكون بعد عودته.");
+        else {
+          try {
+            await provisionMemberLogin(newM, password);
+            S.cred = memberCredDescriptor(newM, password);
+          } catch (e) {
+            toast("تم حفظ العضو لكن تعذر إنشاء الدخول: " + errText(e));
+          }
+        }
+      }
+      toast(memberSaveResult.queued ? `تم حفظ ${name} على الجهاز — كود ${code} — ستتم المزامنة عند عودة الإنترنت` : `تم حفظ ${name} — كود ${code}`);
       nav("members", { type: "member", id: memberRef.id });
     } catch (e) {
       msg(errText(e));
@@ -2458,7 +2655,7 @@ async function subMember(main, tok) {
         const batch = writeBatch(db);
         batch.update(uRef, { active: next });
         batch.update(ref("members", m.id), { suspended: !next });          // staff scanners read this flag
-        await batch.commit();
+        await commitBatch(batch);
         m.suspended = !next; SUSP.set(m.id, !next);
         toast(next ? "تم تفعيل دخول العضو" : "تم إيقاف دخول العضو ومنع دخوله للجيم بالباركود");
         nav(null, { type: "member", id: m.id });
@@ -2488,7 +2685,7 @@ async function subMember(main, tok) {
           type: "balance", note: "سداد متبقي", ts: serverTimestamp(), by: G.uid
         });
         batch.update(ref("members", m.id), { balance: increment(-amount) });
-        await batch.commit();
+        await commitBatch(batch);
         m.balance = Number(m.balance) - amount;
         toast("تم تسجيل الدفعة");
         nav(null, { type: "member", id: m.id });
@@ -2562,7 +2759,7 @@ function subRenew(main) {
           type: "subscription", note: f.plan.name, ts: serverTimestamp(), by: G.uid
         });
       }
-      await batch.commit();
+      await commitBatch(batch);
       m.planId = f.plan.id; m.planName = f.plan.name; m.planDays = Number(f.plan.days) || 30;
       m.startDate = f.startTs; m.endDate = Timestamp.fromDate(f.end);
       m.sessionsTotal = f.sessions; m.sessionsLeft = f.sessions;
@@ -2900,7 +3097,7 @@ async function doCheckin(raw) {
     const upd = { lastCheckinAt: serverTimestamp() };
     if (nextSess !== null) upd.sessionsLeft = nextSess;
     batch.update(ref("members", m.id), upd);
-    await batch.commit();
+    await commitBatch(batch);
     if (nextSess !== null) m.sessionsLeft = nextSess;
     m.lastCheckinAt = { toDate: () => new Date() };
     const s = $("#ckState"); if (s) s.textContent = "تم التسجيل";
@@ -2954,7 +3151,7 @@ async function createEmployee({ name, jobKey, jobCustom, email, password }) {
   batch.set(ref("employees", uid), {
     name, jobTitle: job.key, jobLabel, role: job.role, email, active: true, createdAt: serverTimestamp()
   });
-  await batch.commit();
+  await commitBatch(batch);
   return { uid, jobLabel };
 }
 
@@ -3118,7 +3315,7 @@ async function screenStaff(main, tok) {
       const batch = writeBatch(db);
       batch.update(ref("employees", id), { active: next });
       batch.update(doc(db, "users", id), { active: next });
-      await batch.commit();
+      await commitBatch(batch);
       e.active = next;
       toast(next ? "تم تفعيل الحساب" : "تم إيقاف الحساب");
       renderOwner();
@@ -3136,7 +3333,7 @@ async function screenStaff(main, tok) {
       const batch = writeBatch(db);
       batch.delete(ref("employees", id));
       batch.update(doc(db, "users", id), { active: false });
-      await batch.commit();
+      await commitBatch(batch);
       EMPLOYEES = EMPLOYEES.filter(x => x.id !== id);
       renderOwner();
     } catch (err) { toast(errText(err)); }
@@ -3483,7 +3680,7 @@ function posView(body, main) {
         } else {
           batch.update(ref("members", member.id), { balance: increment(total) });
         }
-        await batch.commit();
+        await commitBatch(batch);
         for (const item of S.cart) {
           const p = PRODUCTS.find(x => x.id === item.id);
           if (p) p.stock = Math.max(0, (Number(p.stock) || 0) - item.qty);
@@ -3727,7 +3924,7 @@ function openRestockModal(p, main) {
         title: `توريد: ${p.name} ×${q}`.slice(0, 110), amount: uc * q, date: todayStr(), type: "purchase",
         productId: p.id, qty: q, unitCost: uc, ts: serverTimestamp(), by: G.uid
       });
-      await batch.commit();
+      await commitBatch(batch);
       p.stock = os + q; p.cost = nc;
       closeModal(); Sound.ok(); toast("تم التوريد");
       screenStore(main);
@@ -4365,7 +4562,7 @@ function screenSettings(main, tok) {
       for (let i = 0; i < legacy.length; i += 400) {
         const batch = writeBatch(db);
         legacy.slice(i, i + 400).forEach(m => batch.update(ref("members", m.id), { password: deleteField() }));
-        await batch.commit();
+        await commitBatch(batch);
       }
       legacy.forEach(m => { delete m.password; });
       toast("تم حذف كلمات المرور القديمة");
@@ -4734,7 +4931,7 @@ function openGymEditor(card, g, oldUid) {
         if (oldUid) batch.update(doc(db, "users", oldUid), { name: oname, gymName: gname });
       }
       batch.set(doc(db, "gyms", g.id, "meta", "public"), { name: gname }, { merge: true });
-      await batch.commit();
+      await commitBatch(batch);
       if (email) {
         showAdminCred({
           title: `بيانات دخول مدير «${gname}» الجديدة`, phone: "",
@@ -4758,6 +4955,17 @@ I18N["تأكيد"] ??= "Confirm"; I18N["رفض"] ??= "Reject";
 Object.assign(I18N, {"سعر البيع": "Selling price", "سعر الشراء (التكلفة)": "Purchase price (cost)", "لحساب أرباح الستور والكافتيريا.": "Used to calculate store and cafeteria profit.", "أرباح الستور والكافتيريا (هذا الشهر)": "Store & cafeteria profit (this month)", "إجمالي الربح": "Total profit", "مبيعات": "Sales", "تكلفة": "Cost", "بدون سعر شراء:": "No purchase price:", "إضافة حافز": "Add bonus", "إضافة خصم": "Add deduction", "السبب (اختياري)": "Reason (optional)", "+ حافز": "+ Bonus", "− خصم": "− Deduction", "حوافز:": "Bonuses:", "خصومات:": "Deductions:", "الصافي:": "Net:"});
 I18N["المبلغ"] ??= "Amount"; I18N["تم الحفظ"] ??= "Saved"; I18N["اكتب مبلغًا صحيحًا."] ??= "Enter a valid amount.";
 I18N["لا توجد بيانات"] = "No data"; I18N["إضافة صورة"] = "Add photo"; I18N["تم حفظ الصورة"] = "Photo saved"; I18N["صباح الخير"] = "Good morning"; I18N["مساء الخير"] = "Good evening";
+Object.assign(I18N, {
+  "استيراد أعضاء من Excel": "Import members from Excel", "تحميل نموذج Excel": "Download Excel template", "التقرير اليومي التلقائي بالبريد": "Automated daily email report",
+  "تفعيل إرسال التقرير اليومي": "Enable daily report emails", "البريد الإلكتروني لمدير الجيم": "Gym manager email", "موعد إرسال التقرير (توقيت مصر)": "Report delivery time (Egypt time)",
+  "سيشمل التقرير ملخص الإيرادات والمصروفات والحضور والاشتراكات. يلزم تفعيل خدمة الإرسال المجدولة على Firebase حتى يبدأ الإرسال الفعلي.": "The report includes revenue, expenses, attendance and memberships. Firebase scheduled email delivery must be deployed before emails can be sent.",
+  "حفظ إعدادات التقرير": "Save report settings", "تم حفظ إعدادات التقرير اليومي": "Daily report settings saved", "اكتب بريدًا إلكترونيًا صحيحًا.": "Enter a valid email address.",
+  "مكتبة Excel لم تكتمل. أعد تحميل الصفحة.": "Excel library did not load. Reload the page.", "مكتبة Excel غير متاحة. تأكد من الإنترنت ثم أعد المحاولة.": "Excel library is unavailable. Check your connection and try again.",
+  "الملف لا يحتوي على ورقة بيانات.": "The file contains no worksheet.", "لا توجد بيانات في الملف.": "No data found in the file.", "الاسم مطلوب": "Name is required", "رقم مكرر أو مسجل مسبقًا": "Duplicate or already registered phone number",
+  "المتبقي غير صحيح": "Invalid remaining balance", "المدفوع أكبر من قيمة الاشتراك": "Paid amount exceeds membership price", "مدفوع اليوم أكبر من قيمة الاشتراك": "Today's payment exceeds membership price",
+  "عدد الصفوف": "Rows", "جاهز للاستيراد": "Ready to import", "يحتاج مراجعة": "Needs review", "تأكيد استيراد": "Confirm import", "جاري الاستيراد… لا تغلق الصفحة.": "Importing… Do not close this page.",
+  "تم استيراد": "Imported", "عضو بنجاح": "members successfully", "تعذر إكمال الاستيراد: ": "Import could not be completed: ", "لا تغلق الصفحة": "Do not close the page"
+});
 let I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
 Object.assign(I18N, {"مرتبي": "My salary", "الراتب الأساسي": "Base salary", "حوافز": "Bonuses", "خصومات": "Deductions", "صافي الراتب": "Net salary", "تم الصرف": "Paid", "لم يُصرف بعد": "Not paid yet", "لم يحدد المدير راتبك بعد.": "The owner hasn't set your salary yet.", "سجل الشهور": "Months history", "إجمالي ما تم صرفه لك": "Total paid to you", "لا توجد شهور سابقة بعد.": "No previous months yet.", "الباركود": "Barcode", "كاميرا": "Camera", "إيقاف": "Stop", "الكل": "All", "الجيم": "Gym", "بحث باسم المنتج أو الباركود": "Search by product name or barcode", "امسح الباركود أو اكتبه ثم Enter": "Scan or type the barcode then Enter", "امسح باركود لعرض المنتج أو إضافته": "Scan a barcode to find or add a product", "منتج غير مسجل": "Product not registered", "امسح باركود أو اضغط على أي منتج لإضافته للسلة.": "Scan a barcode or tap any product to add it to the cart.", "توريد": "Restock", "تأكيد التوريد": "Confirm restock", "الكمية الموردة": "Quantity received", "سعر شراء القطعة": "Unit purchase price", "المخزون الحالي": "Current stock", "تم التوريد": "Restocked", "قارب على النفاد": "Low stock", "بدون باركود": "No barcode", "حد التنبيه عند انخفاض المخزون": "Low-stock alert level", "المخزون": "Inventory", "عدد المنتجات": "Number of products", "قيمة المخزون بسعر الشراء": "Stock value at cost", "قيمة المخزون بسعر البيع": "Stock value at selling price", "ربح متوقع من المخزون": "Expected profit from stock", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)", "المبيعات حسب الكاشير (هذا الشهر)": "Sales by cashier (this month)", "إرسال رابط تغيير كلمة المرور": "Send password reset link", "كلمة المرور الحالية": "Current password", "تم إرسال رابط تغيير كلمة المرور إلى الإيميل": "Password reset link sent to your e-mail", "إضافة منتج بهذا الباركود": "Add a product with this barcode"});
 Object.assign(I18N, {"ج": "EGP", "ر.س": "SAR", "د.إ": "AED", "د.ك": "KWD", "ر.ق": "QAR", "د.ب": "BHD", "ر.ع": "OMR", "د.أ": "JOD", "د.ل": "LYD", "د.م": "MAD", "التقارير الشهرية والسنوية": "Monthly & yearly reports", "نوع التقرير": "Report type", "شهري": "Monthly", "سنوي": "Yearly", "السنة": "Year", "عرض التقرير": "Show report", "اختر الفترة أولًا.": "Choose the period first.", "التقرير السنوي": "Yearly report", "التقرير الشهري": "Monthly report", "الرواتب المصروفة": "Salaries paid", "مصروفات أخرى (تشمل توريد المخزون)": "Other expenses (incl. stock purchases)", "ربح منتجات الجيم": "Gym products profit", "ربح الكافتيريا": "Cafeteria profit", "اشتراكات جديدة / مجددة": "New / renewed subscriptions", "عدد مرات الحضور": "Check-in count", "أعلى بنود المصروفات": "Top expense items", "التفصيل الشهري": "Monthly breakdown", "تقرير": "Report", "الإيرادات المسجلة": "Recorded revenue", "المصروفات المسجلة (الرواتب تُحسب عند صرفها).": "Recorded expenses (salaries are counted when paid).", "القيمة": "Value", "دائن: مستحق على الجيم للموظفين": "Creditor: owed by the gym to staff", "مدين: مستحق للجيم من الأعضاء": "Debtor: owed to the gym by members", "كشف الرواتب": "Payroll sheet", "حذف هذا البند؟": "Delete this item?", "تم الحذف": "Deleted", "تم حفظ المصروف": "Expense saved", "تم تحميل ملف": "File downloaded", "تم تحميل الملف": "File downloaded", "أرفقه في واتساب أو الإيميل": "Attach it in WhatsApp or e-mail", "تنبيه انتهاء الاشتراك": "Subscription expiry alert", "برجاء التجديد لتفادي توقف الخدمة.": "Please renew to avoid service interruption.", "ربح": "Profit", "لا توجد مبيعات هذا الشهر.": "No sales this month.", "عملية بيع": "sales", "منها آجل": "of which on credit", "منتجات قاربت على النفاد (": "Low-stock products (", "كلمة المرور تظهر هنا مرة واحدة فقط ولا يتم حفظها في أي مكان. انسخها أو أرسلها الآن.": "The password is shown here only once and is not stored anywhere. Copy or send it now.", "لأمان حسابك يتم تغيير كلمة المرور عبر رابط يصلك على الإيميل المسجل:": "For your account's security, the password is changed through a link sent to your registered e-mail:", "لا يوجد إيميل مسجل لهذا الحساب.": "No e-mail is registered for this account.", "اكتب كلمة المرور الحالية.": "Enter your current password.", "كلمة المرور الجديدة مطابقة للحالية.": "The new password is the same as the current one.", "كلمة المرور الحالية غير صحيحة.": "The current password is incorrect.", "الاشتراك:": "Subscription:", "الاشتراك": "Subscription", "للدفع تواصل مع إدارة الجيم مباشرة.": "To pay, please contact the gym management directly.", "تعذر تشغيل الكاميرا. اسمح للمتصفح باستخدامها.": "Couldn't start the camera. Allow the browser to use it.", "ربح القطعة": "Profit per item", "بدون سعر شراء": "No purchase price", "شراء": "Cost", "غير مسجل.": "is not registered.", "هذا الباركود مسجل للمنتج:": "This barcode is registered to product:", "امسح أو اكتب الباركود (اختياري)": "Scan or type the barcode (optional)", "يُسجَّل إجمالي التوريد كمصروف في المالية، ويُحسب متوسط سعر الشراء تلقائيًا.": "The restock total is logged as an expense in finance, and the average purchase price is calculated automatically.", "اكتب كمية صحيحة.": "Enter a valid quantity.", "حافز": "Bonus", "خصم": "Deduction", "تعذر تحميل النظام. تأكد من الإنترنت ثم": "The system failed to load. Check your connection, then", "نسخة ثانوية لإنشاء حسابات الدخول بدون تسجيل خروج المستخدم الحالي": "Secondary instance used to create login accounts without signing out the current user", "ثبّت التطبيق على شاشتك الرئيسية": "Install the app on your home screen", "لتثبيت التطبيق: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»": "To install: tap Share, then “Add to Home Screen”", "تثبيت": "Install", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)"});
