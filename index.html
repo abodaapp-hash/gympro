@@ -2,7 +2,28 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Gym Prime">
+<script>
+(function () {
+  try {
+    var c = document.createElement("canvas"); c.width = c.height = 512;
+    var x = c.getContext("2d"), g = x.createLinearGradient(0, 0, 512, 512);
+    g.addColorStop(0, "#EA580C"); g.addColorStop(1, "#F97316");
+    x.fillStyle = g; x.fillRect(0, 0, 512, 512); x.fillStyle = "#fff";
+    var r = function (a, b, w, h, rad) { x.beginPath(); if (x.roundRect) x.roundRect(a, b, w, h, rad); else x.rect(a, b, w, h); x.fill(); };
+    r(96, 236, 320, 40, 12); r(76, 176, 44, 160, 14); r(132, 200, 36, 112, 12); r(392, 176, 44, 160, 14); r(344, 200, 36, 112, 12);
+    var url = c.toDataURL("image/png");
+    [["apple-touch-icon", url], ["icon", url]].forEach(function (p) { var l = document.createElement("link"); l.rel = p[0]; l.href = p[1]; document.head.appendChild(l); });
+    var m = { name: "Gym Prime", short_name: "Gym Prime", start_url: location.origin + location.pathname, scope: location.origin + "/", display: "standalone", background_color: "#F8FAFC", theme_color: "#EA580C", icons: [{ src: url, sizes: "512x512", type: "image/png", purpose: "any" }] };
+    var ml = document.createElement("link"); ml.rel = "manifest";
+    ml.href = URL.createObjectURL(new Blob([JSON.stringify(m)], { type: "application/manifest+json" })); document.head.appendChild(ml);
+  } catch (e) {}
+})();
+</script>
 <meta name="theme-color" content="#EA580C">
 <script>try{if(localStorage.getItem("gp_theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}</script>
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js">
@@ -435,15 +456,27 @@
   .fab .ico { width: 26px; height: 26px; }
   @media (min-width: 1024px) { .fab { bottom: 28px; } }
 
+  /* ---- v6: never wider than the screen ---- */
+  html, body { width: 100%; overflow-x: hidden; overscroll-behavior-x: none; touch-action: pan-y pinch-zoom; }
+  #app, .shell, .body, .wrap, main { min-width: 0; max-width: 100%; }
+  .two > *, .cols2 > *, .kpi-grid > *, .punch-grid > *, .prod-grid > *, .field { min-width: 0; }
+  input, select, textarea { max-width: 100%; min-width: 0; }
+  input[type="month"], input[type="date"], input[type="time"], input[type="datetime-local"] { min-width: 0; max-width: 100%; width: 100%; display: block; }
+  .toast { max-width: calc(100vw - 32px); text-align: center; }
+  .inst-hint { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 45; background: var(--ink); color: var(--bg); border-radius: 14px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+  .inst-hint .ih-act { display: flex; gap: 6px; flex: none; }
+  .inst-hint button { border: 0; border-radius: 10px; padding: 6px 12px; font-weight: 700; background: var(--brand); color: #fff; }
+  .inst-hint button#ihX { background: transparent; color: inherit; padding: 6px 8px; }
   /* ---- v5: barcode, stock, salary ---- */
   .bc-reader { border-radius: 12px; overflow: hidden; background: #000; min-height: 120px; }
   .bc-reader video { width: 100% !important; }
   .tag.low { background: var(--bad-bg); color: var(--danger); }
   .sal-month { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .sal-month:last-child { border-bottom: 0; }
+  #mySalary { margin-top: 14px; }
   .sal-month .sm { font-size: 12.5px; color: var(--muted); }
-  .chip-ok { color: var(--ok); font-weight: 700; }
-  .chip-no { color: var(--warn); font-weight: 700; }
+  .sal-paid { color: var(--ok); font-weight: 700; }
+  .sal-unpaid { color: var(--warn); font-weight: 700; }
 </style>
 </head>
 <body>
@@ -989,7 +1022,7 @@ async function loadStoreProfit(box) {
     const bc = document.getElementById("byCashier");
     if (bc) {
       const list = Object.entries(cash).sort((a, b) => b[1].total - a[1].total);
-      bc.innerHTML = list.length ? list.map(([n, v]) => `<div class="stat"><span>${esc(n)} <span class="muted">· ${v.n} عملية</span></span><b>${money(v.total)}</b></div>${v.credit ? `<div class="meta" style="margin-bottom:6px">منها آجل ${money(v.credit)}</div>` : ""}`).join("") : `<div class="empty">لا توجد مبيعات هذا الشهر.</div>`;
+      bc.innerHTML = list.length ? list.map(([n, v]) => `<div class="stat"><span>${esc(n)} <span class="muted">· ${v.n} عملية بيع</span></span><b>${money(v.total)}</b></div>${v.credit ? `<div class="meta" style="margin-bottom:6px">منها آجل ${money(v.credit)}</div>` : ""}`).join("") : `<div class="empty">لا توجد مبيعات هذا الشهر.</div>`;
     }
   } catch (e) { box.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
 }
@@ -1451,10 +1484,7 @@ function viewLogin(message = "", okMessage = "") {
   const haveGym = GYM_CODE_RE.test(memberGymCode);
   root.innerHTML = `
   <div class="wrap login">
-    <div class="lang-pair" role="group" aria-label="Language">
-      <button type="button" data-lang-set="ar" class="${LANG !== "en" ? "on" : ""}" aria-label="العربية">ع</button>
-      <button type="button" data-lang-set="en" class="${LANG === "en" ? "on" : ""}" aria-label="English">E</button>
-    </div>
+    <div class="lang-pair"><button type="button" data-lang-toggle aria-label="Language">${LANG === "en" ? "ع" : "E"}</button></div>
     <div class="mark">
       <div class="logo-badge">${logoSvg}</div>
       <b>Gym<span>Prime</span></b>
@@ -3153,7 +3183,7 @@ async function renderSalaryPanel(box, tok) {
     <div class="stat"><span>حوافز</span><b>${money(cur.b)}</b></div>
     <div class="stat"><span>خصومات</span><b>${money(cur.d)}</b></div>
     <div class="stat big"><span>صافي الراتب</span><b>${money(net)}</b></div>
-    <div class="stat"><span>الحالة</span><b class="${curPaid ? "chip-ok" : "chip-no"}">${curPaid ? "تم الصرف" + (curPaid.date ? " · " + esc(curPaid.date) : "") : "لم يُصرف بعد"}</b></div>
+    <div class="stat"><span>الحالة</span><b class="${curPaid ? "sal-paid" : "sal-unpaid"}">${curPaid ? "تم الصرف" + (curPaid.date ? " · " + esc(curPaid.date) : "") : "لم يُصرف بعد"}</b></div>
     ${cur.a.length ? `<div style="margin-top:8px">${cur.a.map(x => `<div class="meta">${x.type === "bonus" ? "+ حافز" : "− خصم"} ${money(x.amount)}${x.note ? " · " + esc(x.note) : ""}</div>`).join("")}</div>` : ""}
   </div>
   <h2>${ico("wallet")} سجل الشهور</h2>
@@ -3163,7 +3193,7 @@ async function renderSalaryPanel(box, tok) {
       const x = bd(m), p = paid.find(r => r.month === m);
       return `<div class="sal-month"><div><div style="font-weight:700">${esc(monthLabel(m))}</div>
         <div class="sm">${x.b ? "حوافز " + money(x.b) : ""}${x.b && x.d ? " · " : ""}${x.d ? "خصومات " + money(x.d) : ""}${!x.b && !x.d ? "—" : ""}</div></div>
-        <div style="text-align:end"><div class="${p ? "chip-ok" : "chip-no"}">${p ? "تم الصرف" : "لم يُصرف"}</div>${p ? `<div class="sm">${money(p.amount)}${p.date ? " · " + esc(p.date) : ""}</div>` : ""}</div></div>`;
+        <div style="text-align:end"><div class="${p ? "sal-paid" : "sal-unpaid"}">${p ? "تم الصرف" : "لم يُصرف"}</div>${p ? `<div class="sm">${money(p.amount)}${p.date ? " · " + esc(p.date) : ""}</div>` : ""}</div></div>`;
     }).join("") : `<div class="empty" style="padding:12px">لا توجد شهور سابقة بعد.</div>`}
   </div>`;
 }
@@ -4528,11 +4558,28 @@ I18N["تأكيد"] ??= "Confirm"; I18N["رفض"] ??= "Reject";
 Object.assign(I18N, {"سعر البيع": "Selling price", "سعر الشراء (التكلفة)": "Purchase price (cost)", "لحساب أرباح الستور والكافتيريا.": "Used to calculate store and cafeteria profit.", "أرباح الستور والكافتيريا (هذا الشهر)": "Store & cafeteria profit (this month)", "إجمالي الربح": "Total profit", "مبيعات": "Sales", "تكلفة": "Cost", "بدون سعر شراء:": "No purchase price:", "إضافة حافز": "Add bonus", "إضافة خصم": "Add deduction", "السبب (اختياري)": "Reason (optional)", "+ حافز": "+ Bonus", "− خصم": "− Deduction", "حوافز:": "Bonuses:", "خصومات:": "Deductions:", "الصافي:": "Net:"});
 I18N["المبلغ"] ??= "Amount"; I18N["تم الحفظ"] ??= "Saved"; I18N["اكتب مبلغًا صحيحًا."] ??= "Enter a valid amount.";
 I18N["لا توجد بيانات"] = "No data"; I18N["إضافة صورة"] = "Add photo"; I18N["تم حفظ الصورة"] = "Photo saved"; I18N["صباح الخير"] = "Good morning"; I18N["مساء الخير"] = "Good evening";
-const I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
+let I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length);
 Object.assign(I18N, {"مرتبي": "My salary", "الراتب الأساسي": "Base salary", "حوافز": "Bonuses", "خصومات": "Deductions", "صافي الراتب": "Net salary", "تم الصرف": "Paid", "لم يُصرف بعد": "Not paid yet", "لم يحدد المدير راتبك بعد.": "The owner hasn't set your salary yet.", "سجل الشهور": "Months history", "إجمالي ما تم صرفه لك": "Total paid to you", "لا توجد شهور سابقة بعد.": "No previous months yet.", "الباركود": "Barcode", "كاميرا": "Camera", "إيقاف": "Stop", "الكل": "All", "الجيم": "Gym", "بحث باسم المنتج أو الباركود": "Search by product name or barcode", "امسح الباركود أو اكتبه ثم Enter": "Scan or type the barcode then Enter", "امسح باركود لعرض المنتج أو إضافته": "Scan a barcode to find or add a product", "منتج غير مسجل": "Product not registered", "امسح باركود أو اضغط على أي منتج لإضافته للسلة.": "Scan a barcode or tap any product to add it to the cart.", "توريد": "Restock", "تأكيد التوريد": "Confirm restock", "الكمية الموردة": "Quantity received", "سعر شراء القطعة": "Unit purchase price", "المخزون الحالي": "Current stock", "تم التوريد": "Restocked", "قارب على النفاد": "Low stock", "بدون باركود": "No barcode", "حد التنبيه عند انخفاض المخزون": "Low-stock alert level", "المخزون": "Inventory", "عدد المنتجات": "Number of products", "قيمة المخزون بسعر الشراء": "Stock value at cost", "قيمة المخزون بسعر البيع": "Stock value at selling price", "ربح متوقع من المخزون": "Expected profit from stock", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)", "المبيعات حسب الكاشير (هذا الشهر)": "Sales by cashier (this month)", "إرسال رابط تغيير كلمة المرور": "Send password reset link", "كلمة المرور الحالية": "Current password", "تم إرسال رابط تغيير كلمة المرور إلى الإيميل": "Password reset link sent to your e-mail", "إضافة منتج بهذا الباركود": "Add a product with this barcode"});
-let LANG = (() => { try { return localStorage.getItem("gp_lang") === "en" ? "en" : "ar"; } catch { return "ar"; } })();
+Object.assign(I18N, {"ج": "EGP", "ر.س": "SAR", "د.إ": "AED", "د.ك": "KWD", "ر.ق": "QAR", "د.ب": "BHD", "ر.ع": "OMR", "د.أ": "JOD", "د.ل": "LYD", "د.م": "MAD", "التقارير الشهرية والسنوية": "Monthly & yearly reports", "نوع التقرير": "Report type", "شهري": "Monthly", "سنوي": "Yearly", "السنة": "Year", "عرض التقرير": "Show report", "اختر الفترة أولًا.": "Choose the period first.", "التقرير السنوي": "Yearly report", "التقرير الشهري": "Monthly report", "الرواتب المصروفة": "Salaries paid", "مصروفات أخرى (تشمل توريد المخزون)": "Other expenses (incl. stock purchases)", "ربح منتجات الجيم": "Gym products profit", "ربح الكافتيريا": "Cafeteria profit", "اشتراكات جديدة / مجددة": "New / renewed subscriptions", "عدد مرات الحضور": "Check-in count", "أعلى بنود المصروفات": "Top expense items", "التفصيل الشهري": "Monthly breakdown", "تقرير": "Report", "الإيرادات المسجلة": "Recorded revenue", "المصروفات المسجلة (الرواتب تُحسب عند صرفها).": "Recorded expenses (salaries are counted when paid).", "القيمة": "Value", "دائن: مستحق على الجيم للموظفين": "Creditor: owed by the gym to staff", "مدين: مستحق للجيم من الأعضاء": "Debtor: owed to the gym by members", "كشف الرواتب": "Payroll sheet", "حذف هذا البند؟": "Delete this item?", "تم الحذف": "Deleted", "تم حفظ المصروف": "Expense saved", "تم تحميل ملف": "File downloaded", "تم تحميل الملف": "File downloaded", "أرفقه في واتساب أو الإيميل": "Attach it in WhatsApp or e-mail", "تنبيه انتهاء الاشتراك": "Subscription expiry alert", "برجاء التجديد لتفادي توقف الخدمة.": "Please renew to avoid service interruption.", "ربح": "Profit", "لا توجد مبيعات هذا الشهر.": "No sales this month.", "عملية بيع": "sales", "منها آجل": "of which on credit", "منتجات قاربت على النفاد (": "Low-stock products (", "كلمة المرور تظهر هنا مرة واحدة فقط ولا يتم حفظها في أي مكان. انسخها أو أرسلها الآن.": "The password is shown here only once and is not stored anywhere. Copy or send it now.", "لأمان حسابك يتم تغيير كلمة المرور عبر رابط يصلك على الإيميل المسجل:": "For your account's security, the password is changed through a link sent to your registered e-mail:", "لا يوجد إيميل مسجل لهذا الحساب.": "No e-mail is registered for this account.", "اكتب كلمة المرور الحالية.": "Enter your current password.", "كلمة المرور الجديدة مطابقة للحالية.": "The new password is the same as the current one.", "كلمة المرور الحالية غير صحيحة.": "The current password is incorrect.", "الاشتراك:": "Subscription:", "الاشتراك": "Subscription", "للدفع تواصل مع إدارة الجيم مباشرة.": "To pay, please contact the gym management directly.", "تعذر تشغيل الكاميرا. اسمح للمتصفح باستخدامها.": "Couldn't start the camera. Allow the browser to use it.", "ربح القطعة": "Profit per item", "بدون سعر شراء": "No purchase price", "شراء": "Cost", "غير مسجل.": "is not registered.", "هذا الباركود مسجل للمنتج:": "This barcode is registered to product:", "امسح أو اكتب الباركود (اختياري)": "Scan or type the barcode (optional)", "يُسجَّل إجمالي التوريد كمصروف في المالية، ويُحسب متوسط سعر الشراء تلقائيًا.": "The restock total is logged as an expense in finance, and the average purchase price is calculated automatically.", "اكتب كمية صحيحة.": "Enter a valid quantity.", "حافز": "Bonus", "خصم": "Deduction", "تعذر تحميل النظام. تأكد من الإنترنت ثم": "The system failed to load. Check your connection, then", "نسخة ثانوية لإنشاء حسابات الدخول بدون تسجيل خروج المستخدم الحالي": "Secondary instance used to create login accounts without signing out the current user", "ثبّت التطبيق على شاشتك الرئيسية": "Install the app on your home screen", "لتثبيت التطبيق: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»": "To install: tap Share, then “Add to Home Screen”", "تثبيت": "Install", "أكثر المنتجات مبيعًا (هذا الشهر)": "Top selling products (this month)"});
+let LANG = (() => { try { return localStorage.getItem("gp_lang") === "ar" ? "ar" : "en"; } catch { return "en"; } })();
 const _orig = new WeakMap();
-const trText = t => { let o = t; for (const k of I18N_KEYS) if (o.includes(k)) o = o.split(k).join(I18N[k]); return o.replace(_wre, (m, a, w) => a + I18N_WORD[w]).replace(/،/g, ","); };
+let _keyN = 0;
+const _AR = /[\u0600-\u06FF]/;
+const _repKey = (o, k, v) => {           // replace k only when it is not glued to other Arabic letters
+  let out = "", i = 0, j;
+  while ((j = o.indexOf(k, i)) !== -1) {
+    const bf = o[j - 1], af = o[j + k.length];
+    const ok = !(bf && _AR.test(bf) && _AR.test(k[0])) && !(af && _AR.test(af) && _AR.test(k[k.length - 1]));
+    out += o.slice(i, j) + (ok ? v : k); i = j + k.length;
+  }
+  return out + o.slice(i);
+};
+const trText = t => {
+  const n = Object.keys(I18N).length;
+  if (n !== _keyN) { I18N_KEYS = Object.keys(I18N).sort((a, b) => b.length - a.length); _keyN = n; }
+  let o = t; for (const k of I18N_KEYS) if (o.includes(k)) o = _repKey(o, k, I18N[k]);
+  return o.replace(_wre, (m, a, w) => a + I18N_WORD[w]).replace(/،/g, ",");
+};
 function trNode(n) {
   if (n.nodeType === 3) {
     if (!n.nodeValue.trim() || !/[\u0600-\u06FF]/.test(n.nodeValue)) return;
@@ -4562,7 +4609,7 @@ document.addEventListener("click", ev => {
   if (!ev.target.closest("[data-lang-toggle]")) return;
   LANG = LANG === "en" ? "ar" : "en";
   try { localStorage.setItem("gp_lang", LANG); } catch {}
-  if (LANG === "ar") location.reload(); else { applyLang(); if (typeof G !== "undefined" && G) rerender(); document.querySelectorAll(".lang-mini").forEach(b => { b.textContent = "ع"; }); }
+  if (LANG === "ar") location.reload(); else { applyLang(); if (typeof G !== "undefined" && G) rerender(); document.querySelectorAll(".lang-mini,.lang-pair button").forEach(b => { b.textContent = "ع"; }); }
 });
 document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-lang-set]"); if (!b) return;
@@ -4575,6 +4622,29 @@ document.addEventListener("click", ev => {
   document.querySelectorAll("[data-lang-set]").forEach(x => x.classList.toggle("on", x.dataset.langSet === LANG));
 });
 if (LANG === "en") applyLang();
+
+/* ---------- Install as an app (PWA hint) ---------- */
+let _installEv = null;
+function showInstallHint() {
+  try {
+    if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) return;
+    if (localStorage.getItem("gp_inst") === "1") return;
+  } catch {}
+  if (document.getElementById("instHint")) return;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (!_installEv && !ios) return;
+  const d = document.createElement("div"); d.id = "instHint"; d.className = "inst-hint";
+  d.innerHTML = `<div>${ico("download", "sm")} ${_installEv ? "ثبّت التطبيق على شاشتك الرئيسية" : "لتثبيت التطبيق: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»"}</div>
+    <div class="ih-act">${_installEv ? `<button type="button" id="ihGo">تثبيت</button>` : ""}<button type="button" id="ihX" aria-label="إغلاق">✕</button></div>`;
+  document.body.appendChild(d);
+  const close = () => { try { localStorage.setItem("gp_inst", "1"); } catch {} d.remove(); };
+  d.querySelector("#ihX").addEventListener("click", close);
+  const go = d.querySelector("#ihGo");
+  if (go) go.addEventListener("click", async () => { try { _installEv.prompt(); await _installEv.userChoice; } catch {} _installEv = null; close(); });
+}
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); _installEv = e; setTimeout(showInstallHint, 2500); });
+window.addEventListener("appinstalled", () => { try { localStorage.setItem("gp_inst", "1"); } catch {} document.getElementById("instHint")?.remove(); });
+if (/iphone|ipad|ipod/i.test(navigator.userAgent)) setTimeout(showInstallHint, 5000);
 
 /* ---------- Session routing ---------- */
 onAuthStateChanged(auth, async user => {
