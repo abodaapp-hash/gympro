@@ -71,7 +71,6 @@ try { var __b = localStorage.getItem("gp_brand"); if (__b) window.__brand(__b); 
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
-<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <style>
   :root {
     color-scheme: light;
@@ -502,6 +501,13 @@ try { var __b = localStorage.getItem("gp_brand"); if (__b) window.__brand(__b); 
   .th-sw.on { border-color: var(--brand); background: var(--brand-soft); }
   .th-custom { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
   .th-custom input[type="color"] { width: 44px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; }
+  .gym-mini { display: flex; align-items: center; gap: 12px; width: 100%; text-align: start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); cursor: pointer; margin-bottom: 8px; font-family: inherit; }
+  .gym-mini:hover { border-color: var(--brand); }
+  .gym-mini .gm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .gym-mini .gm-main b { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .gym-mini .gm-cnt { display: flex; flex-direction: column; align-items: center; min-width: 48px; }
+  .gym-mini .gm-cnt b { font-size: 20px; color: var(--brand); }
+  .gym-mini .gm-cnt small { color: var(--muted); font-size: 11px; }
   /* ---- v6: never wider than the screen ---- */
   html, body { width: 100%; overflow-x: hidden; overscroll-behavior-x: none; touch-action: pan-y pinch-zoom; }
   #app, .shell, .body, .wrap, main { min-width: 0; max-width: 100%; }
@@ -546,7 +552,7 @@ import {
   initializeFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
   query, where, runTransaction, writeBatch, increment, serverTimestamp, Timestamp,
   deleteField, getCountFromServer, getDocsFromCache, persistentLocalCache, persistentSingleTabManager, persistentMultipleTabManager,
-  terminate, clearIndexedDbPersistence, onSnapshot
+  terminate, clearIndexedDbPersistence, onSnapshot, limit, getDocFromCache
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -691,6 +697,13 @@ const withTimeout = (p, ms = 25000) => Promise.race([
 
 // one automatic retry: a stalled request usually succeeds on the 2nd try (no manual "retry" needed)
 const fast = (fn, ms = 12000) => withTimeout(fn(), ms).catch(() => withTimeout(fn(), ms));
+
+// Cache-first single document: instant when the document is in the local cache, otherwise the server.
+async function getDocFast(r) {
+  if (PERSIST) { try { const c = await getDocFromCache(r); if (c.exists()) { c._c = true; return c; } } catch {} }
+  return fast(() => getDoc(r));
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function loadQueries(queries, render) {
   // Same instant-cache-then-refresh pattern as loadCol, generalized to any Query[] (date-range queries included).
@@ -1171,7 +1184,7 @@ function loadCol(name, apply) {
   let un = () => {}, first = true, res, rej;
   const ready = new Promise((a, b) => { res = a; rej = b; });
   LIVE.set(key, { get un() { return un; }, ready });
-  const done = () => { if (first) { first = false; res(); } };
+  const done = () => { if (first) { first = false; res(); if (G && G.rendered) softRefresh(); } };
   un = onSnapshot(col(name), sn => {
     apply(sn);
     if (first) { if (sn.metadata && sn.metadata.fromCache && sn.empty) setTimeout(done, 4000); else done(); }
@@ -1667,23 +1680,32 @@ function viewBlocked(title, text, retry = false) {
 /* =====================================================================
    MEMBER PORTAL (Firebase Auth session, phone login)
    ===================================================================== */
-let MPROFILE = null;
-async function startMember(uid, profile) {
+let MPROFILE = null, MSIG = "";
+async function startMember(uid, profile, fresh = false) {
   const gid = profile.gymId, mid = profile.memberId;
-  root.innerHTML = `<div class="loading">جاري تحميل عضويتك…</div>`;
+  if (!fresh) root.innerHTML = `<div class="loading">جاري تحميل عضويتك…</div>`;
   try {
+    let usedCache = false;
+    const dF = r => fresh ? getDoc(r) : getDocFast(r).then(x => { if (x._c) usedCache = true; return x; });
+    const qF = async q => {
+      if (!fresh && PERSIST) { try { const c = await getDocsFromCache(q); if (!c.empty) { usedCache = true; return c; } } catch {} }
+      return getDocs(q);
+    };
     const [mSnap, pubSnap, attSnap, paySnap, prodsSnap, photoSnap] = await withTimeout(Promise.all([
-      getDoc(doc(db, "gyms", gid, "members", mid)),
-      getDoc(doc(db, "gyms", gid, "meta", "public")),
-      getDocs(query(collection(db, "gyms", gid, "attendance"), where("memberId", "==", mid))),
-      getDocs(query(collection(db, "gyms", gid, "payments"), where("memberId", "==", mid))),
-      getDocs(collection(db, "gyms", gid, "products")),
-      getDoc(doc(db, "gyms", gid, "photos", mid))
+      dF(doc(db, "gyms", gid, "members", mid)),
+      dF(doc(db, "gyms", gid, "meta", "public")),
+      qF(query(collection(db, "gyms", gid, "attendance"), where("memberId", "==", mid))),
+      qF(query(collection(db, "gyms", gid, "payments"), where("memberId", "==", mid))),
+      qF(collection(db, "gyms", gid, "products")),
+      dF(doc(db, "gyms", gid, "photos", mid))
     ]), 20000);
     if (!mSnap.exists()) return viewBlocked("العضوية غير موجودة", "لم نجد بيانات عضويتك. تواصل مع الاستقبال.");
     const logs = attSnap.docs.map(d => d.data()).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
     CUR = (pubSnap.exists() && pubSnap.data().currency) || "EGP";
     MPROFILE = profile;
+    const sig = JSON.stringify([mSnap.data().balance, mSnap.data().endDate && mSnap.data().endDate.seconds, mSnap.data().sessionsLeft, mSnap.data().suspended, logs.length, paySnap.size, prodsSnap.size, photoSnap.exists()]);
+    if (fresh && sig === MSIG) return;              // nothing changed: keep the screen as it is
+    MSIG = sig;
     try { window.__brand((pubSnap.exists() && pubSnap.data().theme?.primary) || null); } catch {}
     renderMemberPortal({
       photo: photoSnap.exists() ? (photoSnap.data().data || "") : "",
@@ -1694,6 +1716,7 @@ async function startMember(uid, profile) {
       products: prodsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
       tab: "card"
     });
+    if (usedCache && !fresh) setTimeout(() => startMember(uid, profile, true), 50);
   } catch (e) {
     viewBlocked("تعذر تحميل بياناتك", errText(e), true);
   }
@@ -1855,6 +1878,17 @@ const isOwner = () => role() === "owner";
 const isAccountant = () => role() === "accountant";
 const isReception = () => role() === "reception";
 
+let _chartP = null;
+function whenChart(fn) {                       // Chart.js is fetched only when a chart is really needed
+  if (typeof Chart !== "undefined") return fn();
+  if (!_chartP) _chartP = new Promise(res => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js";
+    sc.onload = () => res(true); sc.onerror = () => { _chartP = null; res(false); };
+    document.head.appendChild(sc);
+  });
+  _chartP.then(ok => { if (ok) fn(); });
+}
 function destroyCharts() { charts.forEach(c => { try { c.destroy(); } catch {} }); charts = []; }
 
 async function loadMembers() { await loadCol("members", sn => { MEMBERS = sn.docs.map(d => ({ id: d.id, ...d.data() })); }); }
@@ -2140,6 +2174,7 @@ function renderHome(main, tok, att, pay, exp) {
   </div>
 
 ${notifyPanel(soon)}
+${birthdayPanelHtml()}
   <div class="cols2">
     <div>
       <h2>${ico("clock")} ينتهي اشتراكهم خلال 7 أيام</h2>
@@ -2163,8 +2198,13 @@ function screenMembers(main) {
       <option value="all">الكل</option><option value="active">ساري</option><option value="soon">ينتهي قريبًا</option>
       <option value="expired">منتهي</option><option value="owing">عليه مبلغ</option>
     </select>
+    ${branchesOf().length > 1 ? `<select id="bflt" aria-label="الفرع"><option value="all">كل الفروع</option>${branchesOf().map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</select>` : ""}
   </div>
-  <button class="btn" id="newMember" style="margin-bottom:14px">${ico("userPlus")} عضو جديد</button>
+  <button class="btn" id="newMember" style="margin-bottom:10px">${ico("userPlus")} عضو جديد</button>
+  <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px">
+    <button class="btn soft sm" id="impBtn" type="button">${ico("download", "sm")} استيراد الأعضاء من Excel</button>
+    <button class="btn ghost sm" id="tplBtn" type="button">${ico("download", "sm")} تحميل نموذج Excel</button>
+  </div>
   <div class="rows" id="mList"></div>`;
   $("#flt").value = S.filter;
 
@@ -2175,6 +2215,7 @@ function screenMembers(main) {
       return normName(m.name).includes(q) || (digits && (String(m.code) === digits || normPhone(m.phone).includes(digits)));
     });
     list = list.filter(m => {
+      if (S.branch && S.branch !== "all" && (m.branchId || "main") !== S.branch) return false;
       const st = calcMemberState(m);
       if (S.filter === "active") return st.key === "active" || st.key === "soon";
       if (S.filter === "soon") return st.key === "soon";
@@ -2190,6 +2231,9 @@ function screenMembers(main) {
   };
   $("#q").addEventListener("input", e => { S.q = e.target.value; draw(); });
   $("#flt").addEventListener("change", e => { S.filter = e.target.value; draw(); });
+  const bf = $("#bflt"); if (bf) { bf.value = S.branch || "all"; bf.addEventListener("change", e => { S.branch = e.target.value; draw(); }); }
+  $("#impBtn").addEventListener("click", () => nav(null, { type: "import" }));
+  $("#tplBtn").addEventListener("click", ev => withBusy(ev.currentTarget, () => downloadImportTemplate()));
   $("#newMember").addEventListener("click", () => nav(null, { type: "newMember" }));
   draw();
 }
@@ -2271,6 +2315,30 @@ function memberCredDescriptor(m, pass) {
   };
 }
 
+/* ---------- Branches / birthdays helpers ---------- */
+const branchesOf = () => (G && G.gym && Array.isArray(G.gym.branches)) ? G.gym.branches : [];
+const branchName = id => { const b = branchesOf().find(x => x.id === (id || "main")); return b ? b.name : "—"; };
+const branchFieldHtml = (id, cur) => branchesOf().length > 1
+  ? `<div class="field"><label for="${id}">الفرع</label><select id="${id}">${branchesOf().map(b => `<option value="${esc(b.id)}" ${(cur || "main") === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>` : "";
+function daysToBirthday(bd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(bd || ""); if (!m) return 9999;
+  const now = new Date(), t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let nx = new Date(t0.getFullYear(), Number(m[2]) - 1, Number(m[3]));
+  if (nx < t0) nx = new Date(t0.getFullYear() + 1, Number(m[2]) - 1, Number(m[3]));
+  return Math.round((nx - t0) / DAY);
+}
+function birthdayPanelHtml() {
+  const list = MEMBERS.filter(m => /^\d{4}-\d{2}-\d{2}$/.test(m.birthDate || "")).map(m => ({ m, n: daysToBirthday(m.birthDate) }))
+    .filter(x => x.n <= 7).sort((a, b) => a.n - b.n).slice(0, 8);
+  if (!list.length) return "";
+  return `<h2>${ico("award")} أعياد ميلاد الأعضاء</h2><div class="rows">${list.map(({ m, n }) => {
+    const txt = `كل سنة وأنت طيب يا ${m.name} 🎉\nتهنئك إدارة ${G.gym.name || "الجيم"} بعيد ميلادك، ونتمنى لك عامًا مليئًا بالصحة والنشاط.`;
+    return `<div class="row"><div class="name">${esc(m.name)} <span class="tag ${n === 0 ? "active" : "soon"}">${n === 0 ? "اليوم 🎂" : (n === 1 ? "غدًا" : `بعد ${n} أيام`)}</span></div>
+      <div class="meta">${esc(m.birthDate)}</div>
+      ${m.phone ? `<div class="acts"><a class="btn soft sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(m.phone, txt))}">${ico("whatsapp", "sm")} إرسال تهنئة</a></div>` : ""}</div>`;
+  }).join("")}</div>`;
+}
+
 /* ---------- New member (with photo) ---------- */
 function subNewMember(main) {
   main.innerHTML = `
@@ -2281,6 +2349,11 @@ function subNewMember(main) {
     <div class="field">${imgPickerHtml("mPhoto", { label: "صورة العضو", round: true })}</div>
     <div class="field"><label for="mname">الاسم</label><input id="mname" autocomplete="off" maxlength="100" required></div>
     <div class="field"><label for="mphone">رقم الموبايل (هو اسم الدخول)</label><input id="mphone" type="tel" dir="ltr" inputmode="tel" autocomplete="off" maxlength="20" placeholder="01012345678"></div>
+    <div class="two">
+      <div class="field"><label for="memail">البريد الإلكتروني</label><input id="memail" type="email" dir="ltr" inputmode="email" autocomplete="off" maxlength="120" placeholder="name@example.com"></div>
+      <div class="field"><label for="mbirth">تاريخ الميلاد</label><input id="mbirth" type="date" dir="ltr" max="${todayStr()}"></div>
+    </div>
+    ${branchFieldHtml("mbranch", "")}
     <div class="field">
       <label for="mpass">كلمة مرور دخول العضو</label>
       <div class="pwrow"><input id="mpass" type="text" dir="ltr" autocomplete="off" maxlength="64" value="${esc(genPassword())}"><button type="button" class="btn soft sm" id="genPw">${ico("refresh", "sm")} توليد</button></div>
@@ -2300,7 +2373,10 @@ function subNewMember(main) {
     const name = $("#mname").value.trim();
     const phone = $("#mphone").value.trim();
     const password = $("#mpass").value.trim();
+    const email = ($("#memail").value || "").trim().toLowerCase(), birthDate = $("#mbirth").value || "", branchId = ($("#mbranch") || {}).value || "";
     if (!name) return msg("اكتب اسم العضو.");
+    if (email && !isValidEmail(email)) return msg("صيغة الإيميل غير صحيحة.");
+    if (birthDate && birthDate > todayStr()) return msg("تاريخ الميلاد لا يمكن أن يكون في المستقبل.");
     if (password) {
       if (normPhone(phone).length < 9) return msg("اكتب رقم موبايل صحيحًا لإنشاء الدخول، أو امسح كلمة المرور.");
       const pe = pwError(password); if (pe) return msg(pe);
@@ -2324,7 +2400,7 @@ function subNewMember(main) {
         code = String(next);
         tx.set(counterRef, { member: next }, { merge: true });
         tx.set(memberRef, {
-          name, phone, code,
+          name, phone, email, birthDate, branchId, code,
           planId: f.plan.id, planName: f.plan.name, planDays: Number(f.plan.days) || 30,
           startDate: f.startTs, endDate: Timestamp.fromDate(f.end),
           sessionsTotal: f.sessions, sessionsLeft: f.sessions,
@@ -2343,7 +2419,7 @@ function subNewMember(main) {
         }
       });
       const newM = {
-        id: memberRef.id, name, phone, code,
+        id: memberRef.id, name, phone, email, birthDate, branchId, code,
         planId: f.plan.id, planName: f.plan.name, planDays: Number(f.plan.days) || 30,
         startDate: f.startTs, endDate: Timestamp.fromDate(f.end),
         sessionsTotal: f.sessions, sessionsLeft: f.sessions, balance: f.price - f.paid
@@ -2393,6 +2469,9 @@ async function subMember(main, tok) {
     <div class="stat"><span>آخر دخول</span><b>${esc(fmtDateTime(toDate(m.lastCheckinAt)))}</b></div>
     <div class="stat"><span>المبلغ المتبقي</span><b class="${Number(m.balance) > 0 ? "due" : ""}">${money(m.balance)}</b></div>
     <div class="stat"><span>دخول العضو بالموبايل</span><b>${hasLogin ? "مفعّل" : "غير مفعّل"}</b></div>
+    ${m.email ? `<div class="stat"><span>البريد الإلكتروني</span><b class="mono">${esc(m.email)}</b></div>` : ""}
+    ${m.birthDate ? `<div class="stat"><span>تاريخ الميلاد</span><b>${esc(m.birthDate)}</b></div>` : ""}
+    ${branchesOf().length > 1 ? `<div class="stat"><span>الفرع</span><b>${esc(branchName(m.branchId))}</b></div>` : ""}
   </div>
   <div id="fmsg" style="margin-top:14px"></div>
   <div class="row" style="padding:14px 0 0">
@@ -2408,7 +2487,7 @@ async function subMember(main, tok) {
   </div>
   <div id="payBox"></div>
   <div id="loginBox"></div>
-  ${G.support ? supportToolsHtml(m) : ""}
+  ${isOwner() ? supportToolsHtml(m) : ""}
   <h2>${ico("refresh")} سجل الاشتراكات</h2>
   <div class="rows" id="subHist"><div class="empty">جاري التحميل…</div></div>
   ${isOwner() ? `<h2>${ico("wallet")} سجل الدفعات</h2><div class="rows" id="payHist"><div class="empty">جاري التحميل…</div></div>` : ""}
@@ -2418,7 +2497,7 @@ async function subMember(main, tok) {
   loadStaffReceipts($("#rcStaff"), query(col("receipts"), where("memberId", "==", m.id)));
   $("#back").addEventListener("click", () => nav("members", null));
   $("#renew").addEventListener("click", () => nav(null, { type: "renew", id: m.id }));
-  if (G.support) wireSupportTools(main, m);
+  if (isOwner()) wireSupportTools(main, m);
   if (!PHOTOS.get(m.id)) getMemberPhoto(m.id).then(d => { const a = $("#mAvatar"); const av = a && a.querySelector(".avatar"); if (d && av) av.outerHTML = avatarHtml(m.name, d, "lg"); });
   $("#cardBtn").addEventListener("click", () => nav(null, { type: "card", id: m.id }));
   $("#editBtn").addEventListener("click", () => nav(null, { type: "edit", id: m.id }));
@@ -2507,11 +2586,46 @@ async function subMember(main, tok) {
       <div class="meta">${esc(s.start)} إلى ${esc(s.end)} · السعر ${money(s.price)} · مدفوع ${money(s.paid)}</div></div>`).join("")
       : `<div class="empty">لا يوجد سجل.</div>`;
     if (s2) {
-      const pays = s2.docs.map(d => d.data()).sort((a, b) => String(b.date).localeCompare(String(a.date)));
-      $("#payHist").innerHTML = pays.length ? pays.map(p => `
-        <div class="row"><div class="name">${money(p.amount)}</div><div class="meta">${esc(p.date)} · ${esc(p.note || "")}</div>
-    <div class="acts"><button class="btn soft sm" type="button" data-inv="${esc(p.id)}">فاتورة PDF</button></div></div>`).join("")
-        : `<div class="empty">لا توجد دفعات.</div>`;
+      const pays = s2.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      const voided = new Set(pays.filter(p => p.voidOf).map(p => p.voidOf));
+      $("#payHist").innerHTML = pays.length ? pays.map(p => {
+        const canVoid = (p.type === "subscription" || p.type === "balance") && Number(p.amount) > 0 && !voided.has(p.id);
+        return `
+        <div class="row"><div class="name">${money(p.amount)} ${voided.has(p.id) ? `<span class="tag expired">ملغاة</span>` : ""}</div><div class="meta">${esc(p.date)} · ${esc(p.note || "")}</div>
+        <div class="acts"><button class="btn soft sm" type="button" data-inv="${esc(p.id)}">فاتورة PDF</button>
+        ${canVoid ? `<button class="btn danger sm" type="button" data-void="${esc(p.id)}">${ico("trash", "sm")} إلغاء الدفعة</button>` : ""}</div></div>`;
+      }).join("") : `<div class="empty">لا توجد دفعات.</div>`;
+      const payMap = new Map(pays.map(p => [p.id, p]));
+      $$("[data-inv]", main).forEach(b => b.addEventListener("click", () => withBusy(b, async () => {
+        const p = payMap.get(b.dataset.inv); if (!p) return;
+        const typeL = p.type === "store" ? L("ستور وكافتيريا", "Store") : (p.type === "balance" ? L("سداد متبقي", "Balance payment") : (p.type === "adjustment" ? L("تصحيح", "Adjustment") : L("اشتراك", "Subscription")));
+        const no = String(p.id).slice(0, 6).toUpperCase();
+        const blob = await buildDocPdf({
+          title: L("فاتورة", "Invoice") + " #" + no, sub: p.date,
+          rows: [[L("العضو", "Member"), p.memberName || ""], [L("التاريخ", "Date"), p.date], [L("النوع", "Type"), typeL], [L("البيان", "Details"), p.note || "-"]],
+          total: [L("المبلغ المدفوع", "Amount paid"), money(p.amount)], note: L("شكرًا لثقتكم", "Thank you for your trust")
+        });
+        await sharePdf(blob, `invoice_${no}.pdf`, { text: `${L("فاتورة", "Invoice")} #${no} - ${G.gym.name || ""}`, phone: m.phone || "", subject: `${L("فاتورة", "Invoice")} #${no}` });
+      })));
+      $$("[data-void]", main).forEach(b => b.addEventListener("click", async () => {
+        const p = payMap.get(b.dataset.void); if (!p) return;
+        if (!confirm(`إلغاء الدفعة ${money(p.amount)} بتاريخ ${p.date}؟\nسيُسجَّل قيد تصحيح سالب في الإيرادات ويرجع المبلغ كمتبقي على العضو.`)) return;
+        b.disabled = true;
+        try {
+          const amt = Math.abs(Number(p.amount));
+          const batch = writeBatch(db);
+          batch.set(doc(col("payments"), "void_" + p.id), {            // fixed id: a payment can be cancelled only once
+            memberId: m.id, memberName: m.name, amount: -amt, date: todayStr(), type: "adjustment",
+            note: `تصحيح: إلغاء دفعة ${amt} بتاريخ ${p.date}`, voidOf: p.id, ts: serverTimestamp(), by: G.uid
+          });
+          batch.update(ref("members", m.id), { balance: increment(amt) });
+          batch.set(doc(col("audit")), { kind: "payment-void", memberId: m.id, memberName: m.name, paymentId: p.id, amount: amt, by: G.uid, byName: G.profile?.name || "", ts: serverTimestamp() });
+          await batch.commit();
+          m.balance = (Number(m.balance) || 0) + amt;
+          toast("تم إلغاء الدفعة");
+          nav(null, { type: "member", id: m.id });
+        } catch (e) { b.disabled = false; toast(errText(e)); }
+      }));
     }
   } catch (e) {
     if (tok !== RT) return;
@@ -2588,6 +2702,11 @@ function subEdit(main) {
     <div class="field"><label for="ename">الاسم</label><input id="ename" maxlength="100" value="${esc(m.name)}"></div>
     <div class="field"><label for="ephone">رقم الموبايل</label><input id="ephone" type="tel" dir="ltr" inputmode="tel" maxlength="20" value="${esc(m.phone || "")}">
       ${m.loginUid ? `<div class="hint">لو غيّرت الرقم، اضغط بعدها «كلمة مرور جديدة / إعادة إنشاء الدخول» ليعمل الدخول بالرقم الجديد.</div>` : ""}</div>
+    <div class="two">
+      <div class="field"><label for="eemail">البريد الإلكتروني</label><input id="eemail" type="email" dir="ltr" inputmode="email" maxlength="120" value="${esc(m.email || "")}"></div>
+      <div class="field"><label for="ebirth">تاريخ الميلاد</label><input id="ebirth" type="date" dir="ltr" max="${todayStr()}" value="${esc(m.birthDate || "")}"></div>
+    </div>
+    ${branchFieldHtml("ebranch", m.branchId)}
     <div class="field"><label for="esess">التمارين المتبقية</label><input id="esess" type="number" inputmode="numeric" min="0" dir="ltr" value="${esc(m.sessionsLeft ?? 30)}"></div>
     <button class="btn" type="submit" id="esave">${ico("check")} حفظ التعديل</button>
   </form>`;
@@ -2599,11 +2718,15 @@ function subEdit(main) {
     ev.preventDefault();
     const name = $("#ename").value.trim(), phone = $("#ephone").value.trim();
     const sessionsLeft = Math.max(0, Math.round(num($("#esess").value)));
+    const email = ($("#eemail").value || "").trim().toLowerCase(), birthDate = $("#ebirth").value || "";
+    const branchId = ($("#ebranch") || {}).value ?? (m.branchId || "");
     if (!name) return toast("اكتب الاسم.");
+    if (email && !isValidEmail(email)) return toast("صيغة الإيميل غير صحيحة.");
+    if (birthDate && birthDate > todayStr()) return toast("تاريخ الميلاد لا يمكن أن يكون في المستقبل.");
     const btn = $("#esave"); btn.disabled = true;
     try {
-      await updateDoc(ref("members", m.id), { name, phone, sessionsLeft });
-      m.name = name; m.phone = phone; m.sessionsLeft = sessionsLeft;
+      await updateDoc(ref("members", m.id), { name, phone, sessionsLeft, email, birthDate, branchId });
+      m.name = name; m.phone = phone; m.sessionsLeft = sessionsLeft; m.email = email; m.birthDate = birthDate; m.branchId = branchId;
       if (pick.file) {
         try { await saveMemberPhoto(m.id, pick.file); }
         catch (e) { toast("تم الحفظ لكن تعذر حفظ الصورة: " + (e.message || errText(e))); }
@@ -2614,11 +2737,305 @@ function subEdit(main) {
   });
 }
 
-/* ---------- Support tools (super admin only) ---------- */
+/* ---------- Import members from Excel / CSV ---------- */
+const IMPORT_COLS = [["name", "اسم العضو"], ["phone", "رقم الهاتف"], ["email", "البريد الإلكتروني"], ["birth", "تاريخ الميلاد"], ["plan", "نوع الاشتراك"],
+  ["start", "تاريخ بداية الاشتراك"], ["end", "تاريخ انتهاء الاشتراك"], ["price", "قيمة الاشتراك"], ["paid", "المبلغ المدفوع"], ["rem", "المبلغ المتبقي"]];
+const IMPORT_ALIASES = {
+  name: ["اسم العضو", "الاسم", "اسم المشترك", "name", "member name", "full name"],
+  phone: ["رقم الهاتف", "الهاتف", "الموبايل", "رقم الموبايل", "رقم الجوال", "phone", "mobile", "tel"],
+  email: ["البريد الإلكتروني", "البريد الالكتروني", "الايميل", "الإيميل", "email", "e-mail"],
+  birth: ["تاريخ الميلاد", "الميلاد", "birth", "birthday", "birth date", "dob"],
+  plan: ["نوع الاشتراك", "الباقة", "الاشتراك", "plan", "subscription", "subscription type"],
+  start: ["تاريخ بداية الاشتراك", "بداية الاشتراك", "تاريخ البداية", "start", "start date"],
+  end: ["تاريخ انتهاء الاشتراك", "نهاية الاشتراك", "تاريخ الانتهاء", "انتهاء الاشتراك", "end", "end date", "expiry"],
+  price: ["قيمة الاشتراك", "السعر", "price", "subscription price"],
+  paid: ["المبلغ المدفوع", "المدفوع", "paid"],
+  rem: ["المبلغ المتبقي", "المتبقي", "remaining", "balance", "due"]
+};
+const impKey = v => arabicDigitsToEn(String(v ?? "")).toLowerCase().replace(/[\u064B-\u065F\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[\s_\-.:()\/]/g, "");
+const IMPORT_LOOKUP = {};
+Object.entries(IMPORT_ALIASES).forEach(([f, arr]) => arr.forEach(a => { IMPORT_LOOKUP[impKey(a)] = f; }));
+
+const _chkDate = (y, mo, d) => { const dt = new Date(Date.UTC(y, mo - 1, d)); return (dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d && y >= 1900 && y <= 2100) ? { v: `${y}-${pad(mo)}-${pad(d)}` } : { bad: true }; };
+function parseDateCell(v) {
+  if (v === null || v === undefined || String(v).trim() === "") return { v: "" };
+  if (v instanceof Date && !isNaN(v)) return { v: ymd(v) };
+  if (typeof v === "number" && isFinite(v)) {                       // Excel serial date
+    if (v > 20000 && v < 80000) { const d = new Date(Math.round((v - 25569) * 86400000)); return _chkDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()); }
+    return { bad: true };
+  }
+  const t = arabicDigitsToEn(String(v)).trim().replace(/[.\\]/g, "/");
+  let m = t.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (m) return _chkDate(+m[1], +m[2], +m[3]);
+  m = t.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})/);
+  if (m) return _chkDate(+m[3], +m[2], +m[1]);                      // day / month / year
+  return { bad: true };
+}
+function parseNumCell(v) {
+  if (v === null || v === undefined || String(v).trim() === "") return { v: null };
+  if (typeof v === "number") return isFinite(v) ? { v } : { bad: true };
+  const t = arabicDigitsToEn(String(v)).replace(/[,\s٬]/g, "").replace(/[^\d.\-]/g, "");
+  if (t === "" || isNaN(Number(t))) return { bad: true };
+  return { v: Number(t) };
+}
+
+// Pure function: rows (array of arrays) -> validated rows. ctx = { plans, existing: Map(phone -> name), allowDup }
+function parseImportRows(aoa, ctx) {
+  const plans = ctx.plans || [], existing = ctx.existing || new Map(), allowDup = !!ctx.allowDup, today = todayStr();
+  let hi = -1, map = {};
+  for (let i = 0; i < Math.min(aoa.length, 8); i++) {
+    const m2 = {};
+    (aoa[i] || []).forEach((c, ci) => { const f = IMPORT_LOOKUP[impKey(c)]; if (f && !(f in m2)) m2[f] = ci; });
+    if ("name" in m2 && Object.keys(m2).length >= 2) { hi = i; map = m2; break; }
+  }
+  if (hi < 0) return { error: "لم أجد صف العناوين. استخدم نموذج Excel الجاهز (يجب وجود عمود «اسم العضو»).", rows: [], counts: { total: 0, ok: 0, warn: 0, err: 0 } };
+  const planIdx = plans.map(p => ({ p, k: impKey(p.name) }));
+  const rows = [], seen = new Map();
+  for (let i = hi + 1; i < aoa.length; i++) {
+    const r = aoa[i] || [];
+    if (!r.some(c => String(c ?? "").trim() !== "")) continue;
+    const cell = f => (f in map) ? r[map[f]] : "";
+    const row = { n: i + 1, status: "ok", msgs: [], data: {} };
+    const E = t => { row.status = "err"; row.msgs.push(t); };
+    const W = t => { if (row.status !== "err") row.status = "warn"; row.msgs.push(t); };
+
+    const name = String(cell("name") ?? "").replace(/\s+/g, " ").trim();
+    if (!name) E("الاسم فارغ."); else if (name.length > 100) E("الاسم أطول من 100 حرف.");
+
+    let phone = "", phoneNorm = "";
+    const rawPhone = cell("phone");
+    if (String(rawPhone ?? "").trim() !== "") {
+      let digits = arabicDigitsToEn(String(rawPhone)).replace(/\D/g, "");
+      if (/^1\d{9}$/.test(digits)) digits = "0" + digits;           // Excel drops the leading zero
+      phone = digits; phoneNorm = normPhone(digits);
+      if (phoneNorm.length < 9) E("رقم الهاتف غير صحيح.");
+      else if (existing.has(phoneNorm)) { const t = `رقم مكرر — مسجل للعضو «${existing.get(phoneNorm)}».`; allowDup ? W(t) : E(t); }
+      else if (seen.has(phoneNorm)) { const t = `رقم مكرر داخل الملف (صف ${seen.get(phoneNorm)}).`; allowDup ? W(t) : E(t); }
+      if (phoneNorm.length >= 9 && !seen.has(phoneNorm)) seen.set(phoneNorm, row.n);
+    }
+
+    let email = String(cell("email") ?? "").trim().toLowerCase();
+    if (email && !isValidEmail(email)) { W("إيميل غير صحيح — سيتم تجاهله."); email = ""; }
+
+    let birth = "";
+    const bd = parseDateCell(cell("birth"));
+    if (bd.bad) W("تاريخ الميلاد غير صحيح — سيتم تجاهله."); else if (bd.v && bd.v > today) W("تاريخ الميلاد في المستقبل — سيتم تجاهله."); else birth = bd.v;
+
+    const ptxt = String(cell("plan") ?? "").trim(), pk = impKey(ptxt);
+    const match = pk ? (planIdx.find(x => x.k === pk) || planIdx.find(x => x.k.includes(pk) || pk.includes(x.k))) : null;
+    if (ptxt && !match) W(`الباقة «${ptxt}» غير موجودة في باقاتك — ستُسجَّل باسمها فقط.`);
+
+    const sd = parseDateCell(cell("start")), ed = parseDateCell(cell("end"));
+    if (sd.bad) E("تاريخ بداية الاشتراك غير صحيح.");
+    if (ed.bad) E("تاريخ انتهاء الاشتراك غير صحيح.");
+    let start = sd.v || "", end = ed.v || "";
+    const days = match ? (Number(match.p.days) || 30) : ((start && end) ? Math.max(1, Math.round((parseYmd(end) - parseYmd(start)) / DAY)) : 30);
+    if (!sd.bad && !ed.bad) {
+      if (match && start && !end) end = plusDays(start, days);
+      if (match && end && !start) start = plusDays(end, -days);
+      if (start && end && end < start) E("تاريخ الانتهاء قبل تاريخ البداية.");
+    }
+
+    const pr = parseNumCell(cell("price")), pd = parseNumCell(cell("paid")), rm = parseNumCell(cell("rem"));
+    if (pr.bad) E("قيمة الاشتراك غير صحيحة."); if (pd.bad) E("المبلغ المدفوع غير صحيح."); if (rm.bad) E("المبلغ المتبقي غير صحيح.");
+    [pr, pd, rm].forEach(x => { if (x.v !== null && x.v !== undefined && x.v < 0) E("لا يمكن أن يكون المبلغ سالبًا."); });
+    const price = pr.v ?? null, paid = pd.v ?? null, remW = rm.v ?? null;
+    if (price !== null && paid !== null && paid > price) E("المبلغ المدفوع أكبر من قيمة الاشتراك.");
+    if (price !== null && paid !== null && remW !== null && Math.abs(price - paid - remW) > 0.009) W("المتبقي لا يساوي القيمة − المدفوع، سيُستخدم المتبقي المكتوب.");
+    const balance = remW !== null ? remW : (price !== null ? Math.max(0, price - (paid || 0)) : 0);
+
+    row.data = {
+      name, phone, email, birth, plan: match ? match.p.id : "", planName: match ? match.p.name : ptxt, planDays: days,
+      start, end, price: price ?? 0, paid: paid ?? 0, balance, sessions: match ? (Number(match.p.sessions) || 30) : 30,
+      hasSub: !!(start || end || ptxt || price !== null)
+    };
+    rows.push(row);
+  }
+  const counts = { total: rows.length, ok: rows.filter(x => x.status === "ok").length, warn: rows.filter(x => x.status === "warn").length, err: rows.filter(x => x.status === "err").length };
+  return { rows, counts };
+}
+
+const loadXlsx = async () => { const m = await import("https://esm.sh/xlsx@0.18.5"); return (m.default && m.default.utils) ? m.default : m; };
+function saveBlobAs(blob, name) {
+  const url = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+async function downloadImportTemplate() {
+  const head = IMPORT_COLS.map(c => c[1]), p0 = PLANS[0] || {};
+  const pn = p0.name || "شهري", t0 = todayStr();
+  const ex1 = ["أحمد محمد", "01012345678", "ahmed@example.com", "1995-03-15", pn, t0, plusDays(t0, Number(p0.days) || 30), Number(p0.price) || 500, 300, (Number(p0.price) || 500) - 300];
+  const ex2 = ["منى علي", "01112345678", "", "", pn, t0, "", Number(p0.price) || 500, Number(p0.price) || 500, 0];
+  try {
+    const X = await loadXlsx();
+    const ws = X.utils.aoa_to_sheet([head, ex1, ex2]);
+    ws["!cols"] = head.map(() => ({ wch: 22 }));
+    const help = X.utils.aoa_to_sheet([["تعليمات الاستيراد"],
+      ["املأ صفحة «الأعضاء» ثم ارفع الملف من صفحة الأعضاء ← استيراد الأعضاء من Excel. احذف الصفين المثالين."],
+      ["الاسم هو الحقل الوحيد المطلوب، وباقي الأعمدة اختيارية."],
+      ["التواريخ بصيغة YYYY-MM-DD (مثال 2026-12-31) أو تاريخ Excel عادي."],
+      ["لو تركت تاريخ الانتهاء فارغًا وكان نوع الاشتراك مطابقًا لإحدى باقاتك فيُحسب تلقائيًا من مدة الباقة."],
+      ["المبلغ المتبقي اختياري: إن تُرك فارغًا يُحسب = القيمة − المدفوع."],
+      ["أرقام الموبايل المكررة تظهر في المعاينة قبل الحفظ."],
+      ["لا يتم إنشاء حسابات دخول للأعضاء أثناء الاستيراد."]]);
+    const pl = X.utils.aoa_to_sheet([["الباقة", "المدة (يوم)", "عدد التمارين", "السعر"], ...PLANS.map(p => [p.name, p.days, p.sessions || 30, p.price])]);
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, ws, "الأعضاء"); X.utils.book_append_sheet(wb, help, "تعليمات"); X.utils.book_append_sheet(wb, pl, "الباقات");
+    const out = X.write(wb, { type: "array", bookType: "xlsx" });
+    saveBlobAs(new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "gym-members-template.xlsx");
+    toast("تم تحميل نموذج Excel");
+  } catch {
+    dlCsv([head, ex1, ex2], "gym-members-template.csv");
+    toast("تعذر تحميل مكتبة Excel، تم تحميل النموذج بصيغة CSV.");
+  }
+}
+
+const IMPORT_CHUNK = 100;
+async function importMembers(rows, opts, onProgress, job) {
+  if (!job.first) {
+    const counterRef = ref("meta", "counters");
+    await runTransaction(db, async tx => {
+      const c = await tx.get(counterRef);
+      const cur = (c.exists() && c.data().member) ? c.data().member : 1000;
+      job.first = cur + 1;
+      tx.set(counterRef, { member: cur + rows.length }, { merge: true });
+    });
+    rows.forEach((r, i) => { r.id = doc(col("members")).id; r.code = String(job.first + i); });
+    job.done = 0;
+  }
+  for (let i = job.done; i < rows.length; i += IMPORT_CHUNK) {
+    const part = rows.slice(i, i + IMPORT_CHUNK), batch = writeBatch(db);
+    for (const r of part) {
+      const d = r.data;
+      const mdoc = {
+        name: d.name, phone: d.phone, email: d.email, birthDate: d.birth, branchId: opts.branchId || "", code: r.code,
+        planId: d.plan, planName: d.planName, planDays: d.planDays, sessionsTotal: d.sessions, sessionsLeft: d.sessions,
+        balance: d.balance, createdAt: serverTimestamp(), imported: true
+      };
+      if (d.start) mdoc.startDate = Timestamp.fromDate(parseYmd(d.start));
+      if (d.end) mdoc.endDate = Timestamp.fromDate(endOfDay(d.end));
+      batch.set(doc(col("members"), r.id), mdoc);
+      if (d.hasSub) batch.set(doc(col("subscriptions"), "imp_" + r.id), {
+        memberId: r.id, memberName: d.name, planId: d.plan, planName: d.planName, start: d.start, end: d.end,
+        price: d.price, paid: d.paid, remaining: d.balance, sessions: d.sessions, createdAt: serverTimestamp(), by: G.uid, imported: true
+      });
+      if (opts.payments && d.paid > 0) batch.set(doc(col("payments"), "imp_" + r.id), {
+        memberId: r.id, memberName: d.name, amount: d.paid, date: (d.start && d.start <= todayStr()) ? d.start : todayStr(),
+        type: "subscription", note: (d.planName || "اشتراك") + " (استيراد)", ts: serverTimestamp(), by: G.uid
+      });
+    }
+    await batch.commit();                 // a failed chunk writes nothing, so it can be retried safely
+    job.done = i + part.length;
+    onProgress(job.done, rows.length);
+  }
+}
+
+function subImport(main) {
+  let aoa = null, fileName = "", job = null, running = false;
+  const opts = { allowDup: false, payments: false, branchId: "", filter: "all" };
+  main.innerHTML = `
+  <button class="btn ghost back" id="back">${ico("arrowRight", "sm")} رجوع</button>
+  <h2>${ico("download")} استيراد الأعضاء من Excel</h2>
+  <div class="panel">
+    <ol class="hint" style="margin:0 0 12px;padding-inline-start:20px;line-height:1.9">
+      <li>حمّل نموذج Excel الجاهز واملأ بيانات الأعضاء.</li><li>اختر الملف هنا وراجع المعاينة.</li><li>صحّح الأخطاء ثم اضغط استيراد.</li>
+    </ol>
+    <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><button class="btn soft sm" type="button" id="impTpl">${ico("download", "sm")} تحميل نموذج Excel</button></div>
+    <div class="field"><label for="impFile">ملف Excel أو CSV</label><input id="impFile" type="file" accept=".xlsx,.xls,.csv"></div>
+    <p class="hint">لا يتم إنشاء حسابات دخول للأعضاء تلقائيًا. يمكنك إنشاؤها لاحقًا من ملف كل عضو.</p>
+  </div>
+  <div id="impOut" style="margin-top:14px"></div>`;
+  $("#back").addEventListener("click", () => nav("members", null));
+  $("#impTpl").addEventListener("click", ev => withBusy(ev.currentTarget, () => downloadImportTemplate()));
+  const out = $("#impOut", main);
+
+  const existingMap = () => { const mp = new Map(); MEMBERS.forEach(m => { const k = normPhone(m.phone); if (k.length >= 9) mp.set(k, m.name); }); return mp; };
+  const parse = () => parseImportRows(aoa, { plans: PLANS, existing: existingMap(), allowDup: opts.allowDup });
+
+  const stTag = r => r.status === "ok" ? `<span class="tag active">جاهز</span>` : (r.status === "warn" ? `<span class="tag soon">تنبيه</span>` : `<span class="tag expired">خطأ</span>`);
+  function draw() {
+    const res = parse();
+    if (res.error) { out.innerHTML = `<p class="msg err" role="alert">${ico("alert", "sm")} ${esc(res.error)}</p>`; return; }
+    const c = res.counts, okRows = res.rows.filter(r => r.status !== "err");
+    const shown = res.rows.filter(r => opts.filter === "all" || r.status === opts.filter);
+    out.innerHTML = `
+    <div class="panel">
+      <div style="font-weight:700;margin-bottom:8px">معاينة: ${esc(fileName)}</div>
+      <div class="stat"><span>إجمالي الصفوف</span><b>${c.total}</b></div>
+      <div class="stat"><span>جاهز للاستيراد</span><b style="color:var(--ok)">${c.ok}</b></div>
+      <div class="stat"><span>به تنبيه (سيُستورد)</span><b style="color:var(--warn)">${c.warn}</b></div>
+      <div class="stat"><span>به خطأ (لن يُستورد)</span><b style="color:var(--danger)">${c.err}</b></div>
+      <div class="field" style="margin-top:12px"><label for="impDup">الأرقام المكررة</label>
+        <select id="impDup"><option value="skip" ${opts.allowDup ? "" : "selected"}>تخطي الصف المكرر (الأفضل)</option><option value="allow" ${opts.allowDup ? "selected" : ""}>استيراده رغم التكرار</option></select></div>
+      ${branchFieldHtml("impBranch", opts.branchId)}
+      <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="impPay" ${opts.payments ? "checked" : ""}> <span>تسجيل المبالغ المدفوعة في الإيرادات (بتاريخ بداية الاشتراك)</span></label>
+      <div class="hint">اتركه بدون تحديد لو المبالغ مدفوعة سابقًا، فيُسجَّل الاشتراك والرصيد المتبقي فقط ولا تتغير إيرادات اليوم.</div>
+    </div>
+    <div class="seg" id="impF" style="margin-top:12px">
+      ${[["all", "الكل"], ["ok", "جاهز"], ["warn", "تنبيه"], ["err", "أخطاء"]].map(([k, l]) => `<button type="button" data-f="${k}" class="${opts.filter === k ? "active" : ""}">${l}</button>`).join("")}
+    </div>
+    <div class="rows" style="margin-top:10px">${shown.slice(0, 300).map(r => `
+      <div class="row"><div class="name">${r.n}. ${esc(r.data.name || "—")} ${stTag(r)}</div>
+      <div class="meta">${esc(r.data.phone || "بدون رقم")} · ${esc(r.data.planName || "بدون باقة")} · ${esc(r.data.start || "—")} → ${esc(r.data.end || "—")} · متبقي ${money(r.data.balance)}</div>
+      ${r.msgs.length ? `<div class="meta" style="color:${r.status === "err" ? "var(--danger)" : "var(--warn)"}">${r.msgs.map(esc).join("<br>")}</div>` : ""}</div>`).join("") || `<div class="empty">لا توجد صفوف.</div>`}
+      ${shown.length > 300 ? `<div class="empty">تظهر أول 300 صف فقط، وسيُستورد الكل.</div>` : ""}</div>
+    <div id="impProg" style="margin-top:12px"></div>
+    <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="btn" type="button" id="impGo" ${okRows.length && !running ? "" : "disabled"}>${ico("check")} استيراد ${okRows.length} عضو</button>
+      ${c.err ? `<button class="btn ghost" type="button" id="impErr">${ico("download", "sm")} تقرير الأخطاء</button>` : ""}
+    </div>`;
+    $("#impDup", out).addEventListener("change", e => { opts.allowDup = e.target.value === "allow"; draw(); });
+    const ib = $("#impBranch", out); if (ib) ib.addEventListener("change", e => { opts.branchId = e.target.value; });
+    $("#impPay", out).addEventListener("change", e => { opts.payments = e.target.checked; });
+    $$("#impF button", out).forEach(b => b.addEventListener("click", () => { opts.filter = b.dataset.f; draw(); }));
+    const eb = $("#impErr", out);
+    if (eb) eb.addEventListener("click", () => dlCsv([["الصف", "الاسم", "الهاتف", "المشكلة"], ...res.rows.filter(r => r.status === "err").map(r => [r.n, r.data.name, r.data.phone, r.msgs.join(" | ")])], "import-errors.csv"));
+    $("#impGo", out).addEventListener("click", async () => {
+      if (running) return;
+      if (!confirm(`استيراد ${okRows.length} عضو؟ لن يتم إنشاء حسابات دخول.`)) return;
+      running = true;
+      const go = $("#impGo", out); go.disabled = true;
+      const prog = $("#impProg", out);
+      const paint = (d, t) => { prog.innerHTML = `<div class="stat"><span>جاري الاستيراد…</span><b>${d} / ${t}</b></div><div style="height:8px;border-radius:6px;background:var(--line);overflow:hidden"><div style="height:100%;width:${Math.round(d / t * 100)}%;background:var(--brand)"></div></div>`; };
+      paint(job ? job.done : 0, okRows.length);
+      try {
+        if (!job) job = {};
+        await importMembers(okRows, { branchId: opts.branchId, payments: opts.payments }, paint, job);
+        Sound.ok(); toast(`تم استيراد ${okRows.length} عضو`);
+        prog.innerHTML = `<p class="msg ok">${ico("checkCircle", "sm")} تم استيراد ${okRows.length} عضو${c.err ? ` وتخطي ${c.err} صف به أخطاء` : ""}.</p>
+          <button class="btn" type="button" id="impDone">${ico("users", "sm")} عرض الأعضاء</button>`;
+        $("#impDone", out).addEventListener("click", () => nav("members", null));
+      } catch (e) {
+        running = false; go.disabled = false;
+        prog.innerHTML = `<p class="msg err" role="alert">${ico("alert", "sm")} توقف الاستيراد عند ${job && job.done || 0} من ${okRows.length}: ${esc(errText(e))}<br>اضغط «استيراد» مرة أخرى لإكمال الباقي بدون تكرار.</p>`;
+      }
+    });
+  }
+
+  $("#impFile", main).addEventListener("change", async ev => {
+    const f = ev.target.files && ev.target.files[0]; if (!f) return;
+    if (f.size > 8 * 1024 * 1024) return toast("الملف كبير جدًا (الحد 8 ميجا).");
+    out.innerHTML = `<div class="empty">جاري قراءة الملف…</div>`;
+    job = null; running = false; fileName = f.name; opts.filter = "all";
+    try {
+      const buf = await f.arrayBuffer(), X = await loadXlsx();
+      const wb = X.read(buf, { type: "array" });
+      aoa = null;
+      for (const n of wb.SheetNames) {                                  // first sheet that has the members header row
+        const rowsA = X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
+        if (!parseImportRows(rowsA, { plans: PLANS }).error) { aoa = rowsA; break; }
+      }
+      if (!aoa) aoa = X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: "" });
+      if (aoa.length > 5001) { aoa = aoa.slice(0, 5001); toast("تمت قراءة أول 5000 صف فقط."); }
+      draw();
+    } catch (e) { out.innerHTML = `<p class="msg err" role="alert">${ico("alert", "sm")} تعذر قراءة الملف. تأكد أنه Excel أو CSV سليم.</p>`; }
+  });
+}
+
+/* ---------- Correction tools (gym owner; also in support mode). Every change is logged in "audit" ---------- */
 function supportToolsHtml(m) {
   const end = toDate(m.endDate);
   return `
-  <h2>${ico("shield")} أدوات الدعم (مسؤول النظام فقط)</h2>
+  <h2>${ico("shield")} أدوات التصحيح (للمدير)</h2>
   <form class="panel" id="fixForm" novalidate>
     <div style="font-weight:700;margin-bottom:8px">تصحيح الاشتراك</div>
     <div class="two">
@@ -2630,29 +3047,40 @@ function supportToolsHtml(m) {
       <div class="field"><label for="fxTot">إجمالي تمارين الباقة</label><input id="fxTot" type="number" min="0" dir="ltr" value="${esc(m.sessionsTotal ?? 0)}"></div>
     </div>
     <button class="btn" type="submit" id="fxSave">${ico("check")} حفظ التصحيح</button>
+    <div class="hint" style="margin-top:8px">كل تصحيح يُسجَّل في سجل المراجعة باسمك.</div>
   </form>
   <form class="panel" id="adjForm" style="margin-top:12px" novalidate>
     <div style="font-weight:700;margin-bottom:8px">تسوية مالية (قيد تصحيح في سجل المدفوعات)</div>
     <div class="two">
-      <div class="field"><label for="adAmt">المبلغ (سالب لإلغاء دفعة خاطئة)</label><input id="adAmt" type="number" step="any" dir="ltr"></div>
+      <div class="field"><label for="adAmt">المبلغ (سالب لإلغاء مبلغ مكتوب بالخطأ)</label><input id="adAmt" type="number" step="any" dir="ltr"></div>
       <div class="field"><label for="adNote">السبب</label><input id="adNote" maxlength="120"></div>
     </div>
     <button class="btn" type="submit" id="adSave">${ico("check")} إضافة قيد التصحيح</button>
+    <div class="hint" style="margin-top:8px">لإلغاء دفعة بعينها استخدم زر «إلغاء الدفعة» في سجل الدفعات بالأسفل، فهو يعيد المبلغ للمتبقي تلقائيًا.</div>
   </form>`;
 }
 function wireSupportTools(main, m) {
+  const audit = (batch, kind, extra) => batch.set(doc(col("audit")), { kind, memberId: m.id, memberName: m.name, ...extra, by: G.uid, byName: G.profile?.name || "", ts: serverTimestamp() });
   $("#fixForm", main).addEventListener("submit", async ev => {
     ev.preventDefault();
+    if (!isOwner()) return;
     const endStr = $("#fxEnd").value;
     const balance = Number($("#fxBal").value);
     const sessionsLeft = Math.max(0, Math.round(Number($("#fxLeft").value) || 0));
     const sessionsTotal = Math.max(0, Math.round(Number($("#fxTot").value) || 0));
     if (isNaN(balance)) return toast("المبلغ غير صحيح.");
+    const e0 = toDate(m.endDate);
+    const before = { balance: Number(m.balance) || 0, sessionsLeft: m.sessionsLeft ?? 0, sessionsTotal: m.sessionsTotal ?? 0, endDate: e0 ? ymd(e0) : "" };
+    const after = { balance, sessionsLeft, sessionsTotal, endDate: endStr || before.endDate };
+    if (JSON.stringify(before) === JSON.stringify(after)) return toast("لا يوجد تغيير للحفظ.");
     const upd = { balance, sessionsLeft, sessionsTotal };
     if (endStr) upd.endDate = Timestamp.fromDate(endOfDay(endStr));
     const btn = $("#fxSave"); btn.disabled = true;
     try {
-      await updateDoc(ref("members", m.id), upd);
+      const batch = writeBatch(db);
+      batch.update(ref("members", m.id), upd);
+      audit(batch, "member-fix", { before, after });
+      await batch.commit();
       Object.assign(m, upd);
       toast("تم حفظ التصحيح");
       nav(null, { type: "member", id: m.id });
@@ -2660,15 +3088,19 @@ function wireSupportTools(main, m) {
   });
   $("#adjForm", main).addEventListener("submit", async ev => {
     ev.preventDefault();
+    if (!isOwner()) return;
     const amount = Number($("#adAmt").value), note = $("#adNote").value.trim();
     if (!amount || isNaN(amount)) return toast("اكتب مبلغًا غير صفري.");
     if (!note) return toast("اكتب سبب التصحيح.");
     const btn = $("#adSave"); btn.disabled = true;
     try {
-      await addDoc(col("payments"), {
+      const batch = writeBatch(db);
+      batch.set(doc(col("payments")), {
         memberId: m.id, memberName: m.name, amount, date: todayStr(),
         type: "adjustment", note: "تصحيح: " + note, ts: serverTimestamp(), by: G.uid
       });
+      audit(batch, "adjustment", { amount, note });
+      await batch.commit();
       toast("تمت إضافة قيد التصحيح");
       nav(null, { type: "member", id: m.id });
     } catch (e) { btn.disabled = false; toast(errText(e)); }
@@ -4101,7 +4533,7 @@ function renderMoney(main, tok, pay, exp) {
 
   $("#exportExcelBtn").addEventListener("click", () => { exportRevenueExcel(payments, `revenues_${monthStart()}.csv`); toast("تم تحميل شيت الإيرادات"); });
 
-  if (typeof Chart !== "undefined") {
+  whenChart(() => {
     destroyCharts();
     const now = new Date();
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -4133,7 +4565,7 @@ function renderMoney(main, tok, pay, exp) {
       options: { responsive: true, maintainAspectRatio: false, cutout: "65%",
         plugins: { legend: { position: "bottom", labels: { color: textColor, font: { family: "IBM Plex Sans Arabic" } } } } }
     }));
-  }
+  });
 
   $("#xform").addEventListener("submit", async ev => {
     ev.preventDefault();
@@ -4153,6 +4585,14 @@ function renderMoney(main, tok, pay, exp) {
 
 /* ---------- Gym colour theme (owner) ---------- */
 const THEME_PRESETS = [["#EA580C", "كلاسيك برتقالي"], ["#DB2777", "نسائي وردي"], ["#DC2626", "كروس فيت أحمر"], ["#2563EB", "لياقة أزرق"], ["#0D9488", "يوغا وسبا"], ["#16A34A", "أخضر طبيعي"], ["#7C3AED", "بريميوم بنفسجي"], ["#CA8A04", "ذهبي"], ["#0F172A", "رياضي داكن"]];
+function branchesPanelHtml() {
+  const bs = branchesOf();
+  if (bs.length < 2) return "";
+  return `<h2>${ico("building")} فروع الجيم</h2><div class="rows">${bs.map(b => `
+    <div class="row"><div class="name">${esc(b.name)}</div>
+    <div class="meta">${esc(b.address || "")}${b.phone ? " · " + esc(b.phone) : ""}</div>
+    ${b.map ? `<div class="acts"><a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="${esc(b.map)}">${ico("mapPin", "sm")} الموقع على الخريطة</a></div>` : ""}</div>`).join("")}</div>`;
+}
 function themePanelHtml() {
   const cur = (G.gym.theme && G.gym.theme.primary) || "#EA580C";
   return `
@@ -4253,6 +4693,7 @@ function screenSettings(main, tok) {
     <button class="btn" type="submit" id="saveCfgBtn">${ico("check")} حفظ إعدادات الجيم</button>
   </form>
 
+  ${branchesPanelHtml()}
   ${themePanelHtml()}
 
   <h2>${ico("phone")} رابط دخول الأعضاء</h2>
@@ -4378,7 +4819,7 @@ const SCREENS = {
   home: screenHome, members: screenMembers, checkin: screenCheckin, staff: screenStaff, punch: screenPunch,
   store: screenStore, broadcast: screenBroadcast, money: screenMoney, settings: screenSettings
 };
-const SUBS = { member: subMember, newMember: subNewMember, renew: subRenew, edit: subEdit, card: subCard };
+const SUBS = { member: subMember, newMember: subNewMember, renew: subRenew, edit: subEdit, card: subCard, import: subImport };
 
 async function startStaff(uid, profile, gym, gymId, support = false) {
   G = { uid, profile, gym, gymId, support };
@@ -4391,16 +4832,24 @@ async function startStaff(uid, profile, gym, gymId, support = false) {
   // everything loads in parallel; one automatic retry before showing an error
   stopListeners();
   const mkJobs = () => withTimeout(Promise.all(gymDataJobs()), 20000);
-  try { await mkJobs().catch(() => { stopListeners(); return mkJobs(); }); }
-  catch (e) { return viewBlocked("تعذر تحميل بيانات الجيم", errText(e), true); }
+  const all = mkJobs().then(() => "ok", e => ({ err: e }));
+  let res = await Promise.race([all, sleep(1800).then(() => "slow")]);   // cache answers in ms; wait at most 1.8 s
+  if (res && res.err) {
+    stopListeners();
+    res = await mkJobs().then(() => "ok", e => ({ err: e }));
+    if (res && res.err) return viewBlocked("تعذر تحميل بيانات الجيم", errText(res.err), true);
+  }
+  G.rendered = false;
   renderOwner();
+  G.rendered = true;
+  if (res === "slow") all.then(r => { if (r && r.err) toast(errText(r.err)); else softRefresh(); });
   startBgSync();
 }
 function gymDataJobs() {
   const r = role(), gymId = G.gymId, support = G.support;
-  const jobs = [fast(() => getDoc(doc(db, "gyms", gymId, "meta", "public")))
+  const jobs = [getDocFast(doc(db, "gyms", gymId, "meta", "public"))
     .then(s => { if (s.exists()) { G.gym = { ...G.gym, ...s.data() }; CUR = G.gym.currency || "EGP"; } }).catch(() => {})];
-  if (r === "owner" && !support) jobs.push(fast(() => getDoc(ref("meta", "private"))).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
+  if (r === "owner" && !support) jobs.push(getDocFast(ref("meta", "private")).then(x => { if (x.exists()) G.gym = { ...G.gym, ...x.data() }; }).catch(() => {}));
   if (r === "owner" || r === "reception") jobs.push(loadMembers(), loadPlans(), loadProducts());
   if (r === "owner") jobs.push(loadEmployees());
   if (r === "accountant") { jobs.push(loadEmployees().catch(() => {})); jobs.push(loadProducts().catch(() => {})); }
@@ -4427,7 +4876,7 @@ async function doRefresh() {
   try {
     if (G && ["captain", "employee"].includes(role())) await startEmployee(G.uid, G.profile, G.gym);
     else if (G) { stopListeners(); await withTimeout(Promise.all(gymDataJobs()), 20000); renderOwner(); }
-    else if (MPROFILE && auth.currentUser) await startMember(auth.currentUser.uid, MPROFILE);
+    else if (MPROFILE && auth.currentUser) await startMember(auth.currentUser.uid, MPROFILE, true);
     toast("تم تحديث البيانات");
   } catch (e) { toast(errText(e)); }
   _refBusy = false;
@@ -4472,8 +4921,21 @@ async function startEmployee(uid, profile, gym) {
 /* =====================================================================
    SUPER ADMIN  (platform owner: sees every gym, can enter any gym in support mode)
    ===================================================================== */
+/* ============================ Super admin: gyms ============================ */
+const gymStatusOf = g => {
+  const end = toDate(g.subscriptionEnd);
+  if (g.status === "cancelled") return "cancelled";
+  if (g.status === "suspended") return "suspended";
+  return end && end.getTime() < Date.now() ? "expired" : "active";
+};
+const GYM_STATUS_LABEL = { active: "نشط", suspended: "موقوف", cancelled: "ملغي", expired: "منتهي" };
+const addMonthsYmd = (str, n) => { const d = parseYmd(str); d.setMonth(d.getMonth() + n); return ymd(d); };
+const EMAIL_TYPOS = { "gmial.com": "gmail.com", "gmai.com": "gmail.com", "gamil.com": "gmail.com", "gmail.con": "gmail.com", "gnail.com": "gmail.com", "hotmial.com": "hotmail.com", "yaho.com": "yahoo.com", "yahooo.com": "yahoo.com", "outlok.com": "outlook.com" };
+const gymMoney = v => money(Number(v) || 0);
+
 function viewAdmin(profile) {
   try { window.__brand(null); } catch {}
+  const t0 = todayStr();
   root.innerHTML = `
   <div class="wrap wide">
     <div class="top">
@@ -4483,8 +4945,10 @@ function viewAdmin(profile) {
 
     <div id="adminCred"></div>
     <div class="kpi-grid four" id="adminKpis"></div>
+    <div id="adminBirths"></div>
 
-    <h2>${ico("building")} الجيمات المشتركة ومديروها</h2>
+    <h2>${ico("building")} الجيمات المشتركة</h2>
+    <div class="toolbar"><input id="gymSearch" type="search" autocomplete="off" placeholder="ابحث باسم الجيم أو المدير أو الموبايل أو الإيميل"></div>
     <div id="gymList"><div class="rows"><div class="empty">جاري التحميل…</div></div></div>
 
     <h2>${ico("plus")} إضافة جيم ومدير</h2>
@@ -4492,14 +4956,22 @@ function viewAdmin(profile) {
     <form class="panel" id="gymForm" novalidate>
       <div class="grid2">
         <div class="field"><label for="gName">اسم الجيم</label><input id="gName" maxlength="100" required autocomplete="off"></div>
+        <div class="field"><label for="gAddress">عنوان الجيم</label><input id="gAddress" maxlength="200" autocomplete="off"></div>
         <div class="field"><label for="oName">اسم المدير</label><input id="oName" maxlength="100" required autocomplete="off"></div>
-        <div class="field"><label for="oEmail">إيميل المدير</label><input id="oEmail" type="email" dir="ltr" inputmode="email" required autocomplete="off" placeholder="manager@gym.com"></div>
+        <div class="field"><label for="oPhone">رقم موبايل المدير (للتواصل)</label><input id="oPhone" type="tel" dir="ltr" inputmode="tel" required autocomplete="off" placeholder="01012345678"></div>
+        <div class="field"><label for="oEmail">إيميل المدير (لإرسال كلمة السر والاشتراك)</label><input id="oEmail" type="email" dir="ltr" inputmode="email" required autocomplete="off" placeholder="manager@gym.com"></div>
+        <div class="field"><label for="oEmail2">تأكيد الإيميل</label><input id="oEmail2" type="email" dir="ltr" inputmode="email" required autocomplete="off" placeholder="أعد كتابة الإيميل"></div>
+        <div class="field"><label for="oBirth">تاريخ ميلاد المدير (لإرسال التهنئة)</label><input id="oBirth" type="date" dir="ltr" max="${t0}"></div>
         <div class="field"><label for="oPass">كلمة مرور المدير</label>
           <div class="pwrow"><input id="oPass" type="text" dir="ltr" required autocomplete="off" maxlength="64" value="${esc(genPassword())}"><button type="button" class="btn soft sm" id="oGen">${ico("refresh", "sm")} توليد</button></div></div>
         <div class="field"><label for="gLogo">${ico("image", "sm")} شعار الجيم (رابط https)</label><input id="gLogo" dir="ltr" placeholder="https://..."></div>
         <div class="field"><label for="gPlan">الباقة</label>
           <select id="gPlan"><option value="basic">أساسية</option><option value="pro">متقدمة</option><option value="premium">خاصة</option></select></div>
-        <div class="field"><label for="gMonths">مدة الاشتراك بالأشهر</label><input id="gMonths" type="number" min="1" max="36" value="1" inputmode="numeric" dir="ltr"></div>
+        <div class="field"><label for="gStart">الاشتراك من تاريخ</label><input id="gStart" type="date" dir="ltr" value="${t0}"></div>
+        <div class="field"><label for="gEnd">إلى تاريخ</label><input id="gEnd" type="date" dir="ltr" value="${addMonthsYmd(t0, 1)}">
+          <div class="acts" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${[1, 3, 6, 12].map(n => `<button type="button" class="btn ghost sm" data-addm="${n}" style="width:auto">+${n} ${n === 1 ? "شهر" : "أشهر"}</button>`).join("")}</div></div>
+        <div class="field"><label for="gPrice">قيمة الاشتراك</label><input id="gPrice" type="number" min="0" step="any" dir="ltr" inputmode="decimal" placeholder="0"></div>
+        <div class="field"><label for="gPaid">المدفوع الآن</label><input id="gPaid" type="number" min="0" step="any" dir="ltr" inputmode="decimal" placeholder="0"><div class="hint" id="gRem"></div></div>
       </div>
       <button class="btn" type="submit" id="gymBtn">${ico("check")} إنشاء الجيم</button>
     </form>
@@ -4508,6 +4980,9 @@ function viewAdmin(profile) {
   $("#outBtn").addEventListener("click", () => doSignOut());
   wireGen("#oPass", "#oGen");
   $("#gymForm").addEventListener("submit", onCreateGym);
+  $$("[data-addm]").forEach(b => b.addEventListener("click", () => { $("#gEnd").value = addMonthsYmd($("#gStart").value || t0, Number(b.dataset.addm)); }));
+  const remUpd = () => { const r = num($("#gPrice").value) - num($("#gPaid").value); $("#gRem").textContent = $("#gPrice").value ? (r > 0 ? `الباقي على الجيم: ${money(r)}` : (r < 0 ? "المدفوع أكبر من القيمة." : "مدفوع بالكامل.")) : ""; };
+  $("#gPrice").addEventListener("input", remUpd); $("#gPaid").addEventListener("input", remUpd);
   loadGyms();
 }
 
@@ -4518,21 +4993,36 @@ function setFormMsg(text, kind = "err", extraHtml = "") {
 function showAdminCred(c) {
   const box = $("#adminCred");
   if (!box) return;
-  box.innerHTML = credHtml(c);
+  const mail = c.email ? `<div class="acts" style="margin:-4px 0 12px"><a class="btn soft sm" href="${esc(`mailto:${c.email}?subject=${encodeURIComponent(c.subject || "بيانات الدخول")}&body=${encodeURIComponent(c.text)}`)}">${ico("send", "sm")} إرسال بالإيميل</a></div>` : "";
+  box.innerHTML = credHtml(c) + mail;
   wireCred(box, c);
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
+const subscriptionText = g => {
+  const st = toDate(g.subStart), en = toDate(g.subscriptionEnd), rem = (Number(g.subPrice) || 0) - (Number(g.subPaid) || 0);
+  return `الاشتراك: ${PLANS_LABEL[g.plan] || g.plan || "—"}${st ? `\nمن: ${fmtDate(st)}` : ""}${en ? `\nإلى: ${fmtDate(en)}` : ""}${g.subPrice ? `\nالقيمة: ${gymMoney(g.subPrice)}\nالمدفوع: ${gymMoney(g.subPaid)}\nالباقي: ${gymMoney(rem)}` : ""}`;
+};
 
 async function onCreateGym(ev) {
   ev.preventDefault();
-  const gName = $("#gName").value.trim(), oName = $("#oName").value.trim();
-  const oEmail = $("#oEmail").value.trim().toLowerCase(), oPass = $("#oPass").value.trim();
+  const v = id => ($(id).value || "").trim();
+  const gName = v("#gName"), oName = v("#oName"), oPhone = v("#oPhone"), gAddress = v("#gAddress"), oBirth = $("#oBirth").value || "";
+  const oEmail = v("#oEmail").toLowerCase(), oEmail2 = v("#oEmail2").toLowerCase(), oPass = v("#oPass");
   const logoUrl = safeHttps($("#gLogo").value), plan = $("#gPlan").value;
-  const months = Math.max(1, Math.min(36, parseInt($("#gMonths").value, 10) || 1));
+  const start = $("#gStart").value, end = $("#gEnd").value, price = num($("#gPrice").value), paid = num($("#gPaid").value);
 
   if (!gName || !oName || !oEmail || !oPass) return setFormMsg("أكمل كل الخانات.");
+  if (normPhone(oPhone).length < 9) return setFormMsg("اكتب رقم موبايل صحيحًا للمدير للتواصل.");
   if (!isValidEmail(oEmail)) return setFormMsg("اكتب إيميلًا صحيحًا للمدير.");
+  if (oEmail !== oEmail2) return setFormMsg("الإيميل وتأكيد الإيميل غير متطابقين.");
+  const typo = EMAIL_TYPOS[oEmail.split("@")[1]];
+  if (typo && !confirm(`هل تقصد ${oEmail.split("@")[0]}@${typo} ؟ اضغط «موافق» لتصحيحه أو «إلغاء» للمتابعة بما كتبته.`)) { /* keep */ }
+  else if (typo) { $("#oEmail").value = $("#oEmail2").value = `${oEmail.split("@")[0]}@${typo}`; return setFormMsg("تم تصحيح الإيميل. راجعه ثم اضغط إنشاء مرة أخرى.", "ok"); }
   const pe = pwError(oPass); if (pe) return setFormMsg(pe);
+  if (!start || !end) return setFormMsg("حدد تاريخ بداية ونهاية الاشتراك.");
+  if (end < start) return setFormMsg("تاريخ نهاية الاشتراك قبل البداية.");
+  if (oBirth && oBirth > todayStr()) return setFormMsg("تاريخ الميلاد في المستقبل.");
+  if (paid > price) return setFormMsg("المدفوع أكبر من قيمة الاشتراك.");
 
   const btn = $("#gymBtn"); btn.disabled = true; btn.textContent = "جاري الإنشاء…";
   setFormMsg("");
@@ -4544,21 +5034,24 @@ async function onCreateGym(ev) {
       name: oName, email: oEmail, role: "owner", active: true, gymId: gymRef.id, gymName: gName,
       createdAt: serverTimestamp()
     });
-    await setDoc(gymRef, {
-      name: gName, logoUrl, plan, status: "active",
-      ownerUid: uid, ownerName: oName, ownerEmail: oEmail,
-      subscriptionEnd: Timestamp.fromDate(new Date(Date.now() + months * 30 * DAY)),
-      createdAt: serverTimestamp()
-    });
-    await setDoc(doc(db, "gyms", gymRef.id, "meta", "public"), { name: gName, logoUrl }, { merge: true });
+    const gdoc = {
+      name: gName, logoUrl, plan, status: "active", address: gAddress,
+      ownerUid: uid, ownerName: oName, ownerEmail: oEmail, ownerPhone: oPhone, ownerBirth: oBirth,
+      subStart: Timestamp.fromDate(parseYmd(start)), subscriptionEnd: Timestamp.fromDate(endOfDay(end)),
+      subPrice: price, subPaid: paid, subPayments: paid > 0 ? [{ date: todayStr(), amount: paid, note: "دفعة عند الاشتراك" }] : [],
+      branches: [], createdAt: serverTimestamp()
+    };
+    await setDoc(gymRef, gdoc);
+    await setDoc(doc(db, "gyms", gymRef.id, "meta", "public"), { name: gName, logoUrl, address: gAddress, phone: oPhone }, { merge: true });
 
+    const sub = subscriptionText({ ...gdoc, subStart: Timestamp.fromDate(parseYmd(start)), subscriptionEnd: Timestamp.fromDate(endOfDay(end)) });
     const c = {
-      title: `بيانات دخول مدير «${gName}»`, phone: "",
+      title: `بيانات دخول مدير «${gName}»`, phone: oPhone, email: oEmail, subject: `بيانات دخولك لنظام Gym Prime — ${gName}`,
       rows: [["الرابط", appLink()], ["الإيميل", oEmail], ["كلمة المرور", oPass]],
-      text: `أهلًا ${oName}، بيانات دخولك لنظام Gym Prime:\nالرابط: ${appLink()}\nالإيميل: ${oEmail}\nكلمة المرور: ${oPass}\nنوصيك بتغيير كلمة المرور بعد أول دخول.`
+      text: `أهلًا ${oName}، بيانات دخولك لنظام Gym Prime:\nالجيم: ${gName}\nالرابط: ${appLink()}\nالإيميل: ${oEmail}\nكلمة المرور: ${oPass}\n\n${sub}\n\nنوصيك بتغيير كلمة المرور بعد أول دخول.`
     };
     $("#gymForm").reset();
-    $("#gMonths").value = 1; $("#oPass").value = genPassword();
+    $("#gStart").value = todayStr(); $("#gEnd").value = addMonthsYmd(todayStr(), 1); $("#oPass").value = genPassword(); $("#gRem").textContent = "";
     setFormMsg(`تم إنشاء «${gName}» بنجاح.`, "ok");
     showAdminCred(c);
     loadGyms();
@@ -4584,167 +5077,370 @@ async function enterGymSupport(gymId) {
   }
 }
 
+/* ----- gyms list: compact cards (name + members) with search; details open on tap ----- */
 async function loadGyms() {
   const box = $("#gymList");
   if (!box) return;
   let gyms = [];
-  const usersMap = new Map();
   try {
-    const [snap, us] = await Promise.all([
-      getDocs(collection(db, "gyms")),
-      getDocs(query(collection(db, "users"), where("role", "==", "owner"))).catch(() => null)
-    ]);
+    const snap = await getDocs(collection(db, "gyms"));
     gyms = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (us) us.docs.forEach(d => usersMap.set(d.id, d.data()));
   } catch (e) {
     box.innerHTML = `<div class="rows"><div class="empty">${esc(errText(e))}<br>تأكد من نشر قواعد الأمان الجديدة.</div></div>`;
     return;
   }
   gyms.sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
+  if (!$("#gymList")) return;
   if (!gyms.length) {
     $("#adminKpis").innerHTML = "";
     box.innerHTML = `<div class="rows"><div class="empty">لا توجد جيمات بعد. أضف أول جيم من النموذج بالأسفل.</div></div>`;
     return;
   }
-  const counts = gyms.map(() => null);
-
-  const statusOf = g => {
-    const end = toDate(g.subscriptionEnd);
-    if (g.status === "cancelled") return "cancelled";
-    if (g.status === "suspended") return "suspended";
-    return end && end.getTime() < Date.now() ? "expired" : "active";
-  };
-  const activeN = gyms.filter(g => statusOf(g) === "active").length;
-  const totalMembers = "…";
-  $("#adminKpis").innerHTML = `
+  let cache = {}; try { cache = JSON.parse(localStorage.getItem("gp_gymcnt") || "{}"); } catch {}
+  const counts = { ...cache };
+  const activeN = gyms.filter(g => gymStatusOf(g) === "active").length;
+  const totalOf = () => gyms.reduce((a, g) => a + (Number(counts[g.id]) || 0), 0);
+  const kpis = () => {
+    $("#adminKpis").innerHTML = `
     <div class="kpi accent"><div class="kl">${ico("building", "sm")} عدد الجيمات</div><div class="kv">${gyms.length}</div></div>
     <div class="kpi"><div class="kl">${ico("checkCircle", "sm")} جيمات نشطة</div><div class="kv">${activeN}</div></div>
     <div class="kpi"><div class="kl">${ico("xCircle", "sm")} موقوفة / منتهية</div><div class="kv">${gyms.length - activeN}</div></div>
-    <div class="kpi"><div class="kl">${ico("users", "sm")} إجمالي الأعضاء</div><div class="kv" id="kpiMembers">${totalMembers}</div></div>`;
+    <div class="kpi"><div class="kl">${ico("users", "sm")} إجمالي الأعضاء</div><div class="kv" id="kpiMembers">${totalOf() || "…"}</div></div>`;
+  };
+  kpis();
 
-  box.innerHTML = `<div class="gym-grid">${gyms.map((g, i) => {
-    const end = toDate(g.subscriptionEnd);
-    const status = statusOf(g);
-    const label = { active: "نشط", suspended: "موقوف", cancelled: "ملغي", expired: "منتهي" }[status];
-    const tagCls = status === "active" ? "active" : (status === "expired" ? "expired" : "suspended");
-    const mgr = g.ownerUid ? usersMap.get(g.ownerUid) : null;
-    const mgrActive = mgr ? mgr.active !== false : true;
-    const blocked = status !== "active";
-    return `
-    <div class="panel gym-card" data-id="${esc(g.id)}" data-uid="${esc(g.ownerUid || "")}">
-      <div class="name">${gymLogoHtml(g, "mini-logo")}<span>${esc(g.name || g.id)}</span>
-        <span class="tag ${tagCls}">${label}</span>
-        <span class="tag ${mgrActive ? "active" : "suspended"}">${mgrActive ? "المدير نشط" : "المدير موقوف"}</span></div>
-      <div class="stat"><span>مدير الجيم</span><b>${esc(g.ownerName || mgr?.name || "—")}</b></div>
-      <div class="stat"><span>إيميل المدير</span><b class="mono">${esc(g.ownerEmail || mgr?.email || "—")}</b></div>
-      <div class="stat"><span>عدد الأعضاء</span><b data-cnt="${esc(g.id)}">…</b></div>
-      <div class="stat"><span>الباقة</span><b>${esc(PLANS_LABEL[g.plan] || g.plan || "—")}</b></div>
-      <div class="stat"><span>ينتهي الاشتراك</span><b>${esc(fmtDate(end))}</b></div>
-      <div class="acts">
-        <button class="btn sm" data-act="enter">${ico("arrowRight", "sm")} دخول للجيم (وضع الدعم)</button>
-        <button class="btn ghost sm" data-act="extend">${ico("refresh", "sm")} تمديد 30 يوم</button>
-        ${blocked ? `<button class="btn soft sm" data-act="activate">${ico("checkCircle", "sm")} تفعيل الجيم</button>`
-                  : `<button class="btn ghost sm" data-act="suspend">إيقاف مؤقت</button>
-                     <button class="btn danger sm" data-act="cancel">إلغاء الاشتراك</button>`}
-      </div>
-      <div class="acts">
-        <button class="btn ghost sm" data-act="edit">${ico("edit", "sm")} تعديل بيانات الجيم والمدير</button>
-        ${g.ownerUid ? `<button class="btn ghost sm" data-act="toggleMgr">${mgrActive ? "إيقاف المدير" : "تنشيط المدير"}</button>` : ""}
-        ${g.ownerEmail ? `<button class="btn ghost sm" data-act="resetMgr">${ico("lock", "sm")} رابط كلمة المرور للمدير</button>` : ""}
-        ${end && end.getTime() - Date.now() < 7 * 864e5 ? (() => { const msg = `مرحبًا ${g.ownerName || ""}، اشتراك جيم "${g.name || ""}" في Gym Prime ينتهي بتاريخ ${fmtDate(end)}. برجاء التجديد لتفادي توقف الخدمة.`; return `<a class="btn soft sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(g.ownerPhone || "", msg))}">${ico("whatsapp", "sm")} تنبيه واتساب</a>${g.ownerEmail ? `<a class="btn soft sm" href="mailto:${esc(g.ownerEmail)}?subject=${encodeURIComponent("تنبيه انتهاء الاشتراك")}&body=${encodeURIComponent(msg)}">تنبيه بالإيميل</a>` : ""}`; })() : ""}
-        <button class="btn ghost sm" data-act="copyLink">${ico("copy", "sm")} رابط دخول الأعضاء</button>
-      </div>
-      <div data-editbox></div>
-    </div>`;
-  }).join("")}</div>`;
+  // upcoming birthdays of managers
+  const births = gyms.filter(g => g.ownerBirth && daysToBirthday(g.ownerBirth) <= 7).map(g => ({ g, n: daysToBirthday(g.ownerBirth) })).sort((a, b) => a.n - b.n);
+  $("#adminBirths").innerHTML = births.length ? `<h2>${ico("award")} أعياد ميلاد المديرين</h2><div class="rows">${births.map(({ g, n }) => {
+    const txt = `كل سنة وأنت طيب يا ${g.ownerName || ""} 🎉\nتهنئك إدارة Gym Prime بعيد ميلادك، ونتمنى لك عامًا مليئًا بالنجاح لـ «${g.name || "جيمك"}».`;
+    return `<div class="row"><div class="name">${esc(g.ownerName || "—")} · ${esc(g.name || "")} <span class="tag ${n === 0 ? "active" : "soon"}">${n === 0 ? "اليوم 🎂" : (n === 1 ? "غدًا" : `بعد ${n} أيام`)}</span></div>
+      ${g.ownerPhone ? `<div class="acts"><a class="btn soft sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(g.ownerPhone, txt))}">${ico("whatsapp", "sm")} إرسال تهنئة</a></div>` : ""}</div>`;
+  }).join("")}</div>` : "";
 
-  let _tot = 0;
-  gyms.forEach(g => {
-    const put = v => { const e = box.querySelector(`[data-cnt="${CSS.escape(g.id)}"]`); if (e) e.textContent = v; };
-    getCountFromServer(collection(db, "gyms", g.id, "members")).then(r => {
-      const c = r.data().count; _tot += c; put(c);
-      const k = $("#kpiMembers"); if (k) k.textContent = _tot;
-    }).catch(() => put("—"));
-  });
+  const draw = () => {
+    const q = normName($("#gymSearch")?.value || "");
+    const list = gyms.filter(g => !q || normName([g.name, g.ownerName, g.ownerEmail, g.ownerPhone, g.address].join(" ")).includes(q) || normPhone(g.ownerPhone || "").includes(normPhone(q) || "§"));
+    box.innerHTML = list.length ? list.map(g => {
+      const st = gymStatusOf(g), cls = st === "active" ? "active" : (st === "expired" ? "expired" : "suspended");
+      return `<button type="button" class="gym-mini" data-id="${esc(g.id)}">
+        ${gymLogoHtml(g, "mini-logo")}
+        <span class="gm-main"><b>${esc(g.name || g.id)}</b><span class="tag ${cls}">${GYM_STATUS_LABEL[st]}</span></span>
+        <span class="gm-cnt"><b data-cnt="${esc(g.id)}">${counts[g.id] ?? "…"}</b><small>عضو</small></span>
+      </button>`;
+    }).join("") : `<div class="rows"><div class="empty">لا توجد نتائج.</div></div>`;
+    $$(".gym-mini", box).forEach(b => b.addEventListener("click", () => viewGymDetail(b.dataset.id)));
+  };
+  draw();
+  $("#gymSearch").addEventListener("input", draw);
 
-  $$("button[data-act]", box).forEach(b => b.addEventListener("click", async () => {
-    const card = b.closest(".gym-card"), id = card.dataset.id, uid = card.dataset.uid;
-    const g = gyms.find(x => x.id === id);
-    const act = b.dataset.act;
-    if (act === "enter") return enterGymSupport(id);
-    if (act === "copyLink") return copyText(`${appLink()}?g=${encodeURIComponent(id)}`);
-    if (act === "edit") return openGymEditor(card, g, uid);
-    if (act === "cancel" && !confirm(`إلغاء اشتراك «${g.name}»؟ سيتوقف دخول كل مستخدميه فورًا. يمكنك تفعيله لاحقًا.`)) return;
-    b.disabled = true;
-    try {
-      if (act === "suspend") await updateDoc(doc(db, "gyms", id), { status: "suspended" });
-      else if (act === "activate") await updateDoc(doc(db, "gyms", id), { status: "active" });
-      else if (act === "cancel") await updateDoc(doc(db, "gyms", id), { status: "cancelled", subscriptionEnd: Timestamp.now() });
-      else if (act === "toggleMgr" && uid) {
-        const cur = usersMap.get(uid);
-        await updateDoc(doc(db, "users", uid), { active: cur ? cur.active === false : false });
-      } else if (act === "resetMgr") {
-        await sendPasswordResetEmail(auth, g.ownerEmail);
-        toast("تم إرسال رابط تغيير كلمة المرور لإيميل المدير");
-        b.disabled = false; return;
-      } else if (act === "extend") {
-        const cur = toDate(g.subscriptionEnd);
-        const base = cur && cur.getTime() > Date.now() ? cur.getTime() : Date.now();
-        await updateDoc(doc(db, "gyms", id), { subscriptionEnd: Timestamp.fromDate(new Date(base + 30 * DAY)) });
-      }
-      loadGyms();
-    } catch (e) { b.disabled = false; toast(errText(e)); }
-  }));
+  // member counts: lazy, 5 at a time, cached for the next visit
+  let idx = 0;
+  const worker = async () => {
+    while (idx < gyms.length) {
+      const g = gyms[idx++];
+      try {
+        const r = await getCountFromServer(collection(db, "gyms", g.id, "members"));
+        counts[g.id] = r.data().count;
+        const e = box.querySelector(`[data-cnt="${CSS.escape(g.id)}"]`); if (e) e.textContent = counts[g.id];
+        const k = $("#kpiMembers"); if (k) k.textContent = totalOf();
+      } catch { const e = box.querySelector(`[data-cnt="${CSS.escape(g.id)}"]`); if (e && e.textContent === "…") e.textContent = "—"; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+  try { localStorage.setItem("gp_gymcnt", JSON.stringify(counts)); } catch {}
 }
 
-function openGymEditor(card, g, oldUid) {
-  const box = $("[data-editbox]", card);
-  box.innerHTML = `
-  <form class="panel" style="margin-top:12px" novalidate>
-    <div style="font-weight:700;margin-bottom:8px">تعديل بيانات الجيم والمدير</div>
-    <div class="field"><label>اسم الجيم</label><input data-f="gname" maxlength="100" value="${esc(g.name || "")}"></div>
-    <div class="field"><label>اسم المدير</label><input data-f="oname" maxlength="100" value="${esc(g.ownerName || "")}"></div>
-    <div class="field"><label>إيميل جديد للمدير (اتركه فارغًا بدون تغيير)</label><input data-f="email" type="email" dir="ltr" autocomplete="off" placeholder="new@email.com"></div>
-    <div class="field"><label>كلمة مرور جديدة (مطلوبة مع الإيميل الجديد)</label>
-      <div class="pwrow"><input data-f="pass" type="text" dir="ltr" maxlength="64" value="${esc(genPassword())}"><button type="button" class="btn soft sm" data-f="gen">${ico("refresh", "sm")} توليد</button></div></div>
-    <div class="hint">تغيير الإيميل ينشئ حساب دخول جديد للمدير ويوقف القديم. أما تغيير كلمة المرور لنفس الإيميل فمن زر «رابط كلمة المرور للمدير».</div>
-    <button class="btn" type="submit" style="margin-top:10px">${ico("check")} حفظ</button>
-  </form>`;
-  const f = n => $(`[data-f="${n}"]`, box);
+/* ----- one gym: every detail + actions ----- */
+async function viewGymDetail(id) {
+  root.innerHTML = `<div class="wrap wide"><button class="btn ghost back" id="gdBack">${ico("arrowRight", "sm")} رجوع</button><div class="loading">جاري التحميل…</div></div>`;
+  $("#gdBack").addEventListener("click", () => viewAdmin(SUPER.profile));
+  let g, mgr = null;
+  try {
+    const gs = await withTimeout(getDoc(doc(db, "gyms", id)));
+    if (!gs.exists()) throw { code: "not-found", message: "الجيم غير موجود." };
+    g = { id, ...gs.data() };
+    if (g.ownerUid) { try { const us = await getDoc(doc(db, "users", g.ownerUid)); if (us.exists()) mgr = us.data(); } catch {} }
+  } catch (e) { toast(errText(e)); return viewAdmin(SUPER.profile); }
+
+  const st = gymStatusOf(g), cls = st === "active" ? "active" : (st === "expired" ? "expired" : "suspended");
+  const sS = toDate(g.subStart), sE = toDate(g.subscriptionEnd);
+  const daysLeft = sE ? Math.ceil((sE.getTime() - Date.now()) / DAY) : null;
+  const price = Number(g.subPrice) || 0, paidAmt = Number(g.subPaid) || 0, remaining = price - paidAmt;
+  const mgrActive = mgr ? mgr.active !== false : true;
+  const branches = Array.isArray(g.branches) ? g.branches : [];
+  const pays = Array.isArray(g.subPayments) ? g.subPayments : [];
+
+  root.innerHTML = `
+  <div class="wrap wide">
+    <button class="btn ghost back" id="gdBack">${ico("arrowRight", "sm")} رجوع</button>
+    <div class="top"><div style="display:flex;align-items:center;gap:12px;min-width:0">${gymLogoHtml(g, "mini-logo")}<div class="who"><h1>${esc(g.name || id)}</h1><div class="sub">${esc(g.address || "")}</div></div></div>
+      <span class="tag ${cls}">${GYM_STATUS_LABEL[st]}</span></div>
+    <div id="gdCred"></div>
+
+    <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 14px">
+      <button class="btn sm" data-a="enter">${ico("arrowRight", "sm")} دخول للجيم (وضع الدعم)</button>
+      <button class="btn ghost sm" data-a="link">${ico("copy", "sm")} رابط دخول الأعضاء</button>
+      ${st !== "active" ? `<button class="btn soft sm" data-a="activate">${ico("checkCircle", "sm")} تفعيل الجيم</button>`
+                        : `<button class="btn ghost sm" data-a="suspend">إيقاف مؤقت</button><button class="btn danger sm" data-a="cancel">إلغاء الاشتراك</button>`}
+    </div>
+
+    <h2>${ico("clock")} الاشتراك</h2>
+    <div class="panel">
+      <div class="stat"><span>الباقة</span><b>${esc(PLANS_LABEL[g.plan] || g.plan || "—")}</b></div>
+      <div class="stat"><span>من تاريخ</span><b>${esc(fmtDate(sS))}</b></div>
+      <div class="stat"><span>إلى تاريخ</span><b>${esc(fmtDate(sE))}</b></div>
+      <div class="stat"><span>المتبقي من المدة</span><b class="${daysLeft !== null && daysLeft <= 7 ? "due" : ""}">${daysLeft === null ? "—" : (daysLeft < 0 ? `منتهي منذ ${-daysLeft} يوم` : `${daysLeft} يوم`)}</b></div>
+      <div class="stat"><span>قيمة الاشتراك</span><b>${gymMoney(price)}</b></div>
+      <div class="stat"><span>المدفوع</span><b>${gymMoney(paidAmt)}</b></div>
+      <div class="stat big"><span>الباقي على الجيم</span><b class="${remaining > 0 ? "due" : ""}">${gymMoney(remaining)}</b></div>
+      <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn soft sm" data-a="extend">${ico("refresh", "sm")} تمديد 30 يوم</button>
+        <button class="btn ghost sm" data-a="subEdit">${ico("edit", "sm")} تعديل الفترة والقيمة</button>
+        <button class="btn ghost sm" data-a="payAdd">${ico("wallet", "sm")} تسجيل دفعة</button>
+      </div>
+      <div id="subBox"></div>
+      ${pays.length ? `<div style="font-weight:700;margin:14px 0 6px">دفعات الاشتراك</div>${pays.map((p, i) => `
+        <div class="stat"><span>${esc(p.date || "")} · ${esc(p.note || "")}</span><b>${gymMoney(p.amount)} <button class="btn danger sm" type="button" data-delpay="${i}" style="margin-inline-start:6px" aria-label="حذف">${ico("trash", "sm")}</button></b></div>`).join("")}` : ""}
+    </div>
+
+    <h2>${ico("user")} المدير</h2>
+    <div class="panel">
+      <div class="stat"><span>الاسم</span><b>${esc(g.ownerName || mgr?.name || "—")}</b></div>
+      <div class="stat"><span>الإيميل</span><b class="mono">${esc(g.ownerEmail || mgr?.email || "—")}</b></div>
+      <div class="stat"><span>الموبايل</span><b dir="ltr">${esc(g.ownerPhone || "—")}</b></div>
+      <div class="stat"><span>تاريخ الميلاد</span><b>${esc(g.ownerBirth || "—")}</b></div>
+      <div class="stat"><span>حالة حساب المدير</span><b>${mgrActive ? "نشط" : "موقوف"}</b></div>
+      <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        ${g.ownerEmail ? `<button class="btn soft sm" data-a="resetMgr">${ico("lock", "sm")} رابط تغيير كلمة السر للمدير</button>` : ""}
+        ${g.ownerUid ? `<button class="btn ghost sm" data-a="toggleMgr">${mgrActive ? "إيقاف المدير" : "تنشيط المدير"}</button>` : ""}
+        ${g.ownerPhone ? `<a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="${esc(waRawLink(g.ownerPhone, `أهلًا ${g.ownerName || ""}،\n${g.name || ""}\n${subscriptionText(g)}`))}">${ico("whatsapp", "sm")} واتساب بتفاصيل الاشتراك</a>` : ""}
+        ${g.ownerEmail ? `<a class="btn ghost sm" href="${esc(`mailto:${g.ownerEmail}?subject=${encodeURIComponent("تفاصيل اشتراك " + (g.name || ""))}&body=${encodeURIComponent(subscriptionText(g))}`)}">${ico("send", "sm")} إيميل بتفاصيل الاشتراك</a>` : ""}
+      </div>
+    </div>
+
+    <h2>${ico("mapPin")} الفروع</h2>
+    <div class="panel">
+      ${branches.length ? branches.map(b => `<div class="stat"><span>${esc(b.name)}<br><small class="muted">${esc(b.address || "")}${b.phone ? " · " + esc(b.phone) : ""}</small></span>
+        <b>${b.id === "main" ? "" : `<button class="btn danger sm" type="button" data-delbr="${esc(b.id)}" aria-label="حذف الفرع">${ico("trash", "sm")}</button>`}</b></div>`).join("")
+        : `<div class="hint" style="margin:0 0 8px">لا توجد فروع إضافية. الجيم يعمل كفرع واحد.</div>`}
+      <button class="btn soft sm" type="button" data-a="brAdd" style="margin-top:8px">${ico("plus", "sm")} إضافة فرع</button>
+      <div id="brBox"></div>
+    </div>
+
+    <h2>${ico("chart")} نظرة سريعة على الجيم</h2>
+    <div class="panel" id="gdStats"><button class="btn soft sm" type="button" data-a="stats">${ico("refresh", "sm")} عرض إحصائيات الجيم</button></div>
+
+    <h2>${ico("edit")} بيانات الجيم والمدير</h2>
+    <form class="panel" id="gdEdit" novalidate>
+      <div class="grid2">
+        <div class="field"><label>اسم الجيم</label><input data-f="gname" maxlength="100" value="${esc(g.name || "")}"></div>
+        <div class="field"><label>عنوان الجيم</label><input data-f="addr" maxlength="200" value="${esc(g.address || "")}"></div>
+        <div class="field"><label>شعار الجيم (رابط https)</label><input data-f="logo" dir="ltr" value="${esc(g.logoUrl || "")}"></div>
+        <div class="field"><label>الباقة</label><select data-f="plan">${Object.entries(PLANS_LABEL).map(([k, l]) => `<option value="${k}" ${g.plan === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div class="field"><label>اسم المدير</label><input data-f="oname" maxlength="100" value="${esc(g.ownerName || "")}"></div>
+        <div class="field"><label>موبايل المدير</label><input data-f="ophone" type="tel" dir="ltr" value="${esc(g.ownerPhone || "")}"></div>
+        <div class="field"><label>تاريخ ميلاد المدير</label><input data-f="obirth" type="date" dir="ltr" value="${esc(g.ownerBirth || "")}"></div>
+        <div class="field"><label>إيميل جديد للمدير (اتركه فارغًا بدون تغيير)</label><input data-f="email" type="email" dir="ltr" autocomplete="off" placeholder="new@email.com"></div>
+        <div class="field"><label>كلمة مرور جديدة (مطلوبة مع الإيميل الجديد)</label>
+          <div class="pwrow"><input data-f="pass" type="text" dir="ltr" maxlength="64" value="${esc(genPassword())}"><button type="button" class="btn soft sm" data-f="gen">${ico("refresh", "sm")} توليد</button></div></div>
+      </div>
+      <div class="hint">تغيير الإيميل ينشئ حساب دخول جديد للمدير ويوقف القديم. أما تغيير كلمة المرور لنفس الإيميل فمن زر «رابط تغيير كلمة السر للمدير».</div>
+      <button class="btn" type="submit" style="margin-top:10px">${ico("check")} حفظ</button>
+    </form>
+
+    <h2 style="color:var(--danger)">${ico("alert")} منطقة الخطر</h2>
+    <div class="panel" id="dangerBox">
+      <p class="hint" style="margin:0 0 10px">حذف الجيم نهائيًا يمسح كل بياناته (الأعضاء والمدفوعات والموظفين والسجلات) وحسابات دخول مستخدميه، ولا يمكن التراجع.</p>
+      <button class="btn danger" type="button" data-a="delGym">${ico("trash", "sm")} حذف الجيم نهائيًا</button>
+    </div>
+  </div>`;
+
+  const reload = () => viewGymDetail(id);
+  $("#gdBack").addEventListener("click", () => viewAdmin(SUPER.profile));
+  const box = $(".wrap");
+  const upd = (data) => updateDoc(doc(db, "gyms", id), data);
+
+  $$("[data-a]", box).forEach(b => b.addEventListener("click", async () => {
+    const a = b.dataset.a;
+    if (a === "enter") return enterGymSupport(id);
+    if (a === "link") return copyText(`${appLink()}?g=${encodeURIComponent(id)}`);
+    if (a === "cancel" && !confirm(`إلغاء اشتراك «${g.name}»؟ سيتوقف دخول كل مستخدميه فورًا. يمكنك تفعيله لاحقًا.`)) return;
+    if (a === "subEdit") {
+      $("#subBox").innerHTML = `
+      <form class="panel" id="subForm" style="margin-top:12px" novalidate>
+        <div class="grid2">
+          <div class="field"><label>من تاريخ</label><input id="sfStart" type="date" dir="ltr" value="${sS ? ymd(sS) : todayStr()}"></div>
+          <div class="field"><label>إلى تاريخ</label><input id="sfEnd" type="date" dir="ltr" value="${sE ? ymd(sE) : addMonthsYmd(todayStr(), 1)}"></div>
+          <div class="field"><label>قيمة الاشتراك</label><input id="sfPrice" type="number" min="0" step="any" dir="ltr" value="${esc(price)}"></div>
+        </div>
+        <button class="btn" type="submit">${ico("check")} حفظ الفترة والقيمة</button>
+      </form>`;
+      $("#subForm").addEventListener("submit", async ev => {
+        ev.preventDefault();
+        const a1 = $("#sfStart").value, a2 = $("#sfEnd").value, pr = num($("#sfPrice").value);
+        if (!a1 || !a2) return toast("حدد التاريخين.");
+        if (a2 < a1) return toast("تاريخ النهاية قبل البداية.");
+        try { await upd({ subStart: Timestamp.fromDate(parseYmd(a1)), subscriptionEnd: Timestamp.fromDate(endOfDay(a2)), subPrice: pr }); toast("تم الحفظ"); reload(); }
+        catch (e) { toast(errText(e)); }
+      });
+      return;
+    }
+    if (a === "payAdd") {
+      $("#subBox").innerHTML = `
+      <form class="panel" id="payFormG" style="margin-top:12px" novalidate>
+        <div class="grid2">
+          <div class="field"><label>المبلغ</label><input id="pgAmt" type="number" min="0" step="any" dir="ltr" value="${remaining > 0 ? esc(remaining) : ""}"></div>
+          <div class="field"><label>ملاحظة</label><input id="pgNote" maxlength="80"></div>
+        </div>
+        <button class="btn" type="submit">${ico("check")} تسجيل الدفعة</button>
+      </form>`;
+      $("#payFormG").addEventListener("submit", async ev => {
+        ev.preventDefault();
+        const amt = num($("#pgAmt").value);
+        if (!(amt > 0)) return toast("اكتب مبلغًا صحيحًا.");
+        try { await upd({ subPaid: paidAmt + amt, subPayments: [...pays, { date: todayStr(), amount: amt, note: $("#pgNote").value.trim() }] }); toast("تم تسجيل الدفعة"); reload(); }
+        catch (e) { toast(errText(e)); }
+      });
+      return;
+    }
+    if (a === "brAdd") {
+      $("#brBox").innerHTML = `
+      <form class="panel" id="brForm" style="margin-top:12px" novalidate>
+        <div class="grid2">
+          <div class="field"><label>اسم الفرع</label><input id="brName" maxlength="80"></div>
+          <div class="field"><label>عنوان الفرع</label><input id="brAddr" maxlength="200"></div>
+          <div class="field"><label>موبايل الفرع</label><input id="brPhone" type="tel" dir="ltr"></div>
+          <div class="field"><label>رابط الموقع على الخريطة (اختياري)</label><input id="brMap" dir="ltr" placeholder="https://maps.google.com/..."></div>
+        </div>
+        <button class="btn" type="submit">${ico("check")} حفظ الفرع</button>
+      </form>`;
+      $("#brForm").addEventListener("submit", async ev => {
+        ev.preventDefault();
+        const name = $("#brName").value.trim(); if (!name) return toast("اكتب اسم الفرع.");
+        const list = branches.slice();
+        if (!list.length) list.push({ id: "main", name: "الفرع الرئيسي", address: g.address || "", phone: g.ownerPhone || "", map: "" });
+        list.push({ id: "b_" + Date.now().toString(36), name, address: $("#brAddr").value.trim(), phone: $("#brPhone").value.trim(), map: safeHttps($("#brMap").value) });
+        try { await upd({ branches: list }); toast("تمت إضافة الفرع"); reload(); } catch (e) { toast(errText(e)); }
+      });
+      return;
+    }
+    if (a === "stats") return loadGymStats(g, $("#gdStats"));
+    if (a === "delGym") return deleteGymFlow(g);
+    b.disabled = true;
+    try {
+      if (a === "suspend") await upd({ status: "suspended" });
+      else if (a === "activate") await upd({ status: "active" });
+      else if (a === "cancel") await upd({ status: "cancelled", subscriptionEnd: Timestamp.now() });
+      else if (a === "extend") { const base = sE && sE.getTime() > Date.now() ? sE.getTime() : Date.now(); await upd({ subscriptionEnd: Timestamp.fromDate(new Date(base + 30 * DAY)) }); }
+      else if (a === "toggleMgr" && g.ownerUid) await updateDoc(doc(db, "users", g.ownerUid), { active: !mgrActive });
+      else if (a === "resetMgr") { await sendPasswordResetEmail(auth, g.ownerEmail); toast("تم إرسال رابط تغيير كلمة المرور لإيميل المدير"); b.disabled = false; return; }
+      reload();
+    } catch (e) { b.disabled = false; toast(errText(e)); }
+  }));
+
+  $$("[data-delpay]", box).forEach(b => b.addEventListener("click", async () => {
+    const i = Number(b.dataset.delpay), p = pays[i]; if (!p) return;
+    if (!confirm(`حذف الدفعة ${gymMoney(p.amount)} بتاريخ ${p.date}؟ (للتصحيح لو كُتبت بالخطأ)`)) return;
+    try { await upd({ subPaid: Math.max(0, paidAmt - (Number(p.amount) || 0)), subPayments: pays.filter((_, k) => k !== i) }); toast("تم حذف الدفعة"); reload(); }
+    catch (e) { toast(errText(e)); }
+  }));
+  $$("[data-delbr]", box).forEach(b => b.addEventListener("click", async () => {
+    if (!confirm("حذف هذا الفرع؟ الأعضاء المسجلون عليه سيظهرون كفرع غير معروف.")) return;
+    try { let list = branches.filter(x => x.id !== b.dataset.delbr); if (list.length === 1) list = []; await upd({ branches: list }); toast("تم حذف الفرع"); reload(); }
+    catch (e) { toast(errText(e)); }
+  }));
+
+  // edit gym + manager
+  const f = n => $(`[data-f="${n}"]`, $("#gdEdit"));
   f("gen").addEventListener("click", () => { f("pass").value = genPassword(); });
-  $("form", box).addEventListener("submit", async ev => {
+  $("#gdEdit").addEventListener("submit", async ev => {
     ev.preventDefault();
-    const gname = f("gname").value.trim(), oname = f("oname").value.trim();
+    const gname = f("gname").value.trim(), oname = f("oname").value.trim(), addr = f("addr").value.trim(), ophone = f("ophone").value.trim();
+    const obirth = f("obirth").value || "", logo = safeHttps(f("logo").value), plan = f("plan").value;
     const email = f("email").value.trim().toLowerCase(), pass = f("pass").value.trim();
     if (!gname || !oname) return toast("اكتب اسم الجيم واسم المدير.");
-    if (email) {
-      if (!isValidEmail(email)) return toast("صيغة الإيميل غير صحيحة.");
-      const pe = pwError(pass); if (pe) return toast(pe);
-    }
-    const btn = $("button[type=submit], form > button.btn", box); if (btn) btn.disabled = true;
+    if (ophone && normPhone(ophone).length < 9) return toast("رقم موبايل المدير غير صحيح.");
+    if (email) { if (!isValidEmail(email)) return toast("صيغة الإيميل غير صحيحة."); const pe = pwError(pass); if (pe) return toast(pe); }
+    const btn = $("#gdEdit button[type=submit]"); btn.disabled = true;
     try {
       const batch = writeBatch(db);
+      const brs = branches.length ? branches.map(b => b.id === "main" ? { ...b, address: addr, phone: ophone || b.phone } : b) : null;
+      const base = { name: gname, ownerName: oname, ownerPhone: ophone, ownerBirth: obirth, address: addr, logoUrl: logo, plan, ...(brs ? { branches: brs } : {}) };
       if (email) {
         const uid2 = await createAuthUser(email, pass);
-        batch.set(doc(db, "users", uid2), { name: oname, email, role: "owner", active: true, gymId: g.id, gymName: gname, createdAt: serverTimestamp() });
-        batch.update(doc(db, "gyms", g.id), { name: gname, ownerName: oname, ownerUid: uid2, ownerEmail: email });
-        if (oldUid) batch.update(doc(db, "users", oldUid), { active: false });
+        batch.set(doc(db, "users", uid2), { name: oname, email, role: "owner", active: true, gymId: id, gymName: gname, createdAt: serverTimestamp() });
+        batch.update(doc(db, "gyms", id), { ...base, ownerUid: uid2, ownerEmail: email });
+        if (g.ownerUid) batch.update(doc(db, "users", g.ownerUid), { active: false });
       } else {
-        batch.update(doc(db, "gyms", g.id), { name: gname, ownerName: oname });
-        if (oldUid) batch.update(doc(db, "users", oldUid), { name: oname, gymName: gname });
+        batch.update(doc(db, "gyms", id), base);
+        if (g.ownerUid) batch.update(doc(db, "users", g.ownerUid), { name: oname, gymName: gname });
       }
-      batch.set(doc(db, "gyms", g.id, "meta", "public"), { name: gname }, { merge: true });
+      batch.set(doc(db, "gyms", id, "meta", "public"), { name: gname, logoUrl: logo, address: addr, phone: ophone }, { merge: true });
       await batch.commit();
       if (email) {
-        showAdminCred({
-          title: `بيانات دخول مدير «${gname}» الجديدة`, phone: "",
+        const c = {
+          title: `بيانات دخول مدير «${gname}» الجديدة`, phone: ophone, email, subject: `بيانات دخولك الجديدة — ${gname}`,
           rows: [["الرابط", appLink()], ["الإيميل", email], ["كلمة المرور", pass]],
-          text: `أهلًا ${oname}، بيانات دخولك الجديدة لنظام Gym Prime:\nالرابط: ${appLink()}\nالإيميل: ${email}\nكلمة المرور: ${pass}\nنوصيك بتغيير كلمة المرور بعد أول دخول.`
-        });
-      } else toast("تم الحفظ");
-      loadGyms();
-    } catch (e) { if (btn) btn.disabled = false; toast(errText(e)); }
+          text: `أهلًا ${oname}، بيانات دخولك الجديدة لنظام Gym Prime:\nالرابط: ${appLink()}\nالإيميل: ${email}\nكلمة المرور: ${pass}\n\n${subscriptionText(g)}\n\nنوصيك بتغيير كلمة المرور بعد أول دخول.`
+        };
+        $("#gdCred").innerHTML = credHtml(c) + `<div class="acts" style="margin:-4px 0 12px"><a class="btn soft sm" href="${esc(`mailto:${email}?subject=${encodeURIComponent(c.subject)}&body=${encodeURIComponent(c.text)}`)}">${ico("send", "sm")} إرسال بالإيميل</a></div>`;
+        wireCred($("#gdCred"), c); btn.disabled = false; window.scrollTo({ top: 0, behavior: "smooth" });
+      } else { toast("تم الحفظ"); reload(); }
+    } catch (e) { btn.disabled = false; toast(errText(e)); }
   });
+}
+
+async function loadGymStats(g, box) {
+  box.innerHTML = `<div class="empty">جاري التحميل…</div>`;
+  const cnt = (n, q) => getCountFromServer(q || collection(db, "gyms", g.id, n)).then(r => r.data().count).catch(() => null);
+  const mc = collection(db, "gyms", g.id, "members");
+  const [members, active, employees, products, plans] = await Promise.all([
+    cnt("members"), cnt("", query(mc, where("endDate", ">", Timestamp.now()))), cnt("employees"), cnt("products"), cnt("plans")
+  ]);
+  let rev = null, exp = null;
+  try {
+    const p = await getDocs(query(collection(db, "gyms", g.id, "payments"), where("date", ">=", monthStart()), where("date", "<=", monthEnd())));
+    rev = p.docs.reduce((a, d) => a + (Number(d.data().amount) || 0), 0);
+    const x = await getDocs(query(collection(db, "gyms", g.id, "expenses"), where("date", ">=", monthStart()), where("date", "<=", monthEnd())));
+    exp = x.docs.reduce((a, d) => a + (Number(d.data().amount) || 0), 0);
+  } catch {}
+  const row = (l, v) => `<div class="stat"><span>${l}</span><b>${v === null ? "—" : v}</b></div>`;
+  box.innerHTML = row("إجمالي الأعضاء", members) + row("اشتراكات سارية", active) + row("اشتراكات منتهية", members === null || active === null ? null : members - active)
+    + row("الموظفون", employees) + row("المنتجات", products) + row("الباقات", plans)
+    + row("إيرادات هذا الشهر", rev === null ? null : gymMoney(rev)) + row("مصروفات هذا الشهر", exp === null ? null : gymMoney(exp));
+}
+
+async function deleteGymFlow(g) {
+  const typed = prompt(`حذف «${g.name}» نهائيًا مع كل بياناته.\nللتأكيد اكتب اسم الجيم تمامًا:`);
+  if (typed === null) return;
+  if (typed.trim() !== String(g.name || "").trim()) return toast("الاسم غير مطابق. لم يتم الحذف.");
+  const boxEl = $("#dangerBox");
+  const say = t => { if (boxEl) boxEl.innerHTML = `<div class="empty">${esc(t)}</div>`; };
+  try {
+    const subs = ["members", "plans", "products", "subscriptions", "payments", "store_sales", "expenses", "attendance", "photos", "employees", "staff_attendance", "receipts", "payroll_adjustments", "audit", "meta"];
+    let total = 0;
+    for (const name of subs) {
+      for (;;) {
+        const sn = await getDocs(query(collection(db, "gyms", g.id, name), limit(400)));
+        if (sn.empty) break;
+        const b = writeBatch(db); sn.docs.forEach(d => b.delete(d.ref)); await b.commit();
+        total += sn.size; say(`جاري الحذف… (${name}) ${total}`);
+        if (sn.size < 400) break;
+      }
+    }
+    for (;;) {
+      const us = await getDocs(query(collection(db, "users"), where("gymId", "==", g.id), limit(400)));
+      if (us.empty) break;
+      const b = writeBatch(db); us.docs.forEach(d => b.delete(d.ref)); await b.commit(); total += us.size;
+      if (us.size < 400) break;
+    }
+    await deleteDoc(doc(db, "gyms", g.id));
+    try { const c = JSON.parse(localStorage.getItem("gp_gymcnt") || "{}"); delete c[g.id]; localStorage.setItem("gp_gymcnt", JSON.stringify(c)); } catch {}
+    toast(`تم حذف الجيم نهائيًا (${total} سجل)`);
+    viewAdmin(SUPER.profile);
+  } catch (e) {
+    say("توقف الحذف: " + errText(e) + " — تأكد من نشر قواعد الأمان الجديدة ثم أعد المحاولة (يكمل من حيث توقف).");
+  }
 }
 
 /* ---------- Language: Arabic / English ---------- */
@@ -4824,6 +5520,8 @@ document.addEventListener("click", ev => {
 });
 if (LANG === "en") applyLang();
 
+if (location.hash === "#test") window.__gpTest = { parseImportRows };
+
 /* ---------- Install as an app (PWA hint) ---------- */
 let _installEv = null;
 function showInstallHint() {
@@ -4848,34 +5546,58 @@ window.addEventListener("appinstalled", () => { try { localStorage.setItem("gp_i
 if (/iphone|ipad|ipod/i.test(navigator.userAgent)) setTimeout(showInstallHint, 5000);
 
 /* ---------- Session routing ---------- */
-onAuthStateChanged(auth, async user => {
-  stopScanner(); destroyCharts(); stopIdle(); stopListeners(); stopBgSync();
-  if (!user) { G = null; SUPER = null; return viewLogin(); }
-  root.innerHTML = `<div class="loading">جاري التحميل…</div>`;
+let bootN = 0;
+async function boot(user, fresh) {
+  const my = ++bootN;
+  if (!fresh) root.innerHTML = `<div class="loading">جاري التحميل…</div>`;
+  const rd = fresh ? (r => fast(() => getDoc(r))) : getDocFast;
   try {
-    const uSnap = await fast(() => getDoc(doc(db, "users", user.uid)));
+    const uSnap = await rd(doc(db, "users", user.uid));
     if (!uSnap.exists()) return viewBlocked("الحساب غير مضاف", "هذا الإيميل غير مضاف في أي جيم. اطلب من مدير الجيم إضافتك بنفس الإيميل، أو سجّل الخروج.");
     const profile = uSnap.data();
     if (profile.active !== true) return viewBlocked("الحساب موقوف", "تم إيقاف هذا الحساب. تواصل مع إدارة الجيم.");
     startIdle();
     if (profile.role === "superadmin") { SUPER = { uid: user.uid, profile }; return viewAdmin(profile); }
-    if (profile.role === "member") return await startMember(user.uid, profile);
+    if (profile.role === "member") {
+      const p = startMember(user.uid, profile, false);
+      if (uSnap._c) revalidate(user, profile, null);
+      return await p;
+    }
     if (!["owner", "accountant", "reception", "captain", "employee"].includes(profile.role)) {
       return viewBlocked("صلاحية غير معروفة", "تواصل مع الإدارة.");
     }
 
-    const gSnap = await fast(() => getDoc(doc(db, "gyms", profile.gymId)));
+    const gSnap = await rd(doc(db, "gyms", profile.gymId));
     if (!gSnap.exists()) return viewBlocked("الجيم غير موجود", "لم نجد بيانات الجيم المرتبط بحسابك.");
     const gym = gSnap.data();
     const end = toDate(gym.subscriptionEnd);
     if (gym.status === "cancelled") return viewBlocked("تم إلغاء الاشتراك", "تم إلغاء اشتراك هذا الجيم في Gym Prime. تواصل مع الإدارة لإعادة التفعيل.");
     if (gym.status === "suspended") return viewBlocked("الجيم موقوف", "تم إيقاف اشتراك هذا الجيم مؤقتًا. تواصل مع إدارة Gym Prime.");
     if (end && end.getTime() < Date.now()) return viewBlocked("انتهى اشتراك الجيم", "انتهى اشتراك الجيم. جدّد الاشتراك للاستمرار.");
+    if (uSnap._c || gSnap._c) revalidate(user, profile, gym);
     if (profile.role === "captain" || profile.role === "employee") return await startEmployee(user.uid, profile, gym);
     await startStaff(user.uid, profile, gym, profile.gymId);
   } catch (e) {
-    viewBlocked("تعذر تحميل الحساب", errText(e), true);
+    if (my === bootN) viewBlocked("تعذر تحميل الحساب", errText(e), true);
   }
+}
+// The screen was drawn from the local cache: confirm with the server in the background
+// and only rebuild it if the account / gym status really changed.
+function revalidate(user, profile, gym) {
+  const sig = (p, g) => JSON.stringify([p && p.active, p && p.role, p && p.gymId, g && g.status, g && toDate(g.subscriptionEnd) && toDate(g.subscriptionEnd).getTime()]);
+  Promise.all([
+    fast(() => getDoc(doc(db, "users", user.uid))),
+    profile.gymId && gym ? fast(() => getDoc(doc(db, "gyms", profile.gymId))) : null
+  ]).then(([u, g]) => {
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+    const p2 = u.exists() ? u.data() : null, g2 = g && g.exists() ? g.data() : null;
+    if (sig(p2, g2) !== sig(profile, gym)) boot(user, true);
+  }).catch(() => {});
+}
+onAuthStateChanged(auth, user => {
+  stopScanner(); destroyCharts(); stopIdle(); stopListeners(); stopBgSync();
+  if (!user) { G = null; SUPER = null; return viewLogin(); }
+  boot(user, false);
 });
 </script>
 </body>
